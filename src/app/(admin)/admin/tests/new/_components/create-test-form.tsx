@@ -10,6 +10,12 @@ import {
   checkDictationAudio,
   DICTATION_AUDIO_ACCEPT,
 } from "~/lib/audio-upload";
+import { DictationCompressionPicker } from "~/components/common/admin/dictation-compression-picker";
+import {
+  compressDictationAudio,
+  readAudioDuration,
+  type CompressionLevel,
+} from "~/lib/audio-compress";
 import { z } from "zod";
 import { trpc } from "~/trpc/react";
 import { useReturnTo } from "~/hooks/use-return-to";
@@ -298,38 +304,41 @@ function SpeedCard({
 }) {
   const audioRef = useRef<HTMLInputElement>(null);
 
-  const getAudioDuration = (file: File): Promise<number> =>
-    new Promise((resolve) => {
-      const a = new Audio();
-      const url = URL.createObjectURL(file);
-      a.src = url;
-      a.onloadedmetadata = () => {
-        URL.revokeObjectURL(url);
-        resolve(Math.ceil(a.duration));
-      };
-      a.onerror = () => {
-        URL.revokeObjectURL(url);
-        resolve(0);
-      };
-    });
+  // Picked file waits here until the admin chooses a compression level.
+  const [pending, setPending] = useState<{
+    file: File;
+    duration: number;
+  } | null>(null);
+  const [level, setLevel] = useState<CompressionLevel>("original");
+  const [status, setStatus] = useState("");
 
-  const handleAudio = async (file: File) => {
+  const pickAudio = async (file: File) => {
     const check = checkDictationAudio(file);
     if (check.error) {
       toast.error(check.error);
       return;
     }
     if (check.warning) toast.warning(check.warning);
-    onUpdate(speed.id, { uploading: true, audioFileName: file.name });
+    setLevel("original");
+    setPending({ file, duration: await readAudioDuration(file) });
+  };
+
+  const handleAudio = async () => {
+    if (!pending) return;
+    const { file: source, duration } = pending;
+    onUpdate(speed.id, { uploading: true, audioFileName: source.name });
     try {
-      const [duration, { uploadUrl, key }] = await Promise.all([
-        getAudioDuration(file),
-        presign.mutateAsync({
-          folder: "dictations",
-          contentType: file.type,
-          ext: file.name.split(".").pop() ?? "mp3",
-        }),
-      ]);
+      const { file, summary } = await compressDictationAudio(
+        source,
+        level,
+        (p) => setStatus(`Compressing… ${Math.round(p * 100)}%`),
+      );
+      setStatus("Uploading…");
+      const { uploadUrl, key } = await presign.mutateAsync({
+        folder: "dictations",
+        contentType: file.type,
+        ext: file.name.split(".").pop() ?? "mp3",
+      });
       const res = await fetch(uploadUrl, {
         method: "PUT",
         body: file,
@@ -338,17 +347,23 @@ function SpeedCard({
       if (!res.ok) throw new Error();
       onUpdate(speed.id, {
         audioKey: key,
+        // Length comes from the original; compression doesn't change it.
         dictationSeconds: duration > 0 ? duration : speed.dictationSeconds,
         uploading: false,
       });
+      setPending(null);
       toast.success(
-        duration > 0
-          ? `Audio ready · ${fmtSec(duration)} detected`
-          : "Audio uploaded",
+        duration > 0 ? `${summary} · ${fmtSec(duration)}` : summary,
       );
-    } catch {
-      toast.error("Audio upload failed");
+    } catch (err) {
+      toast.error(
+        err instanceof Error && err.message
+          ? `Audio upload failed: ${err.message}`
+          : "Audio upload failed",
+      );
       onUpdate(speed.id, { uploading: false });
+    } finally {
+      setStatus("");
     }
   };
 
@@ -430,7 +445,7 @@ function SpeedCard({
               onDrop={(e) => {
                 e.preventDefault();
                 const f = e.dataTransfer.files[0];
-                if (f) void handleAudio(f);
+                if (f) void pickAudio(f);
               }}
               className={cn(
                 "flex cursor-pointer items-center gap-3 rounded-lg border-2 border-dashed px-4 py-3 transition-all",
@@ -447,7 +462,8 @@ function SpeedCard({
                 className="hidden"
                 onChange={(e) => {
                   const f = e.target.files?.[0];
-                  if (f) void handleAudio(f);
+                  e.target.value = "";
+                  if (f) void pickAudio(f);
                 }}
               />
               <div
@@ -503,6 +519,18 @@ function SpeedCard({
                 </button>
               )}
             </div>
+            {pending && (
+              <DictationCompressionPicker
+                file={pending.file}
+                durationSeconds={pending.duration}
+                level={level}
+                onLevelChange={setLevel}
+                onUpload={() => void handleAudio()}
+                onCancel={() => setPending(null)}
+                busy={speed.uploading}
+                status={status}
+              />
+            )}
           </div>
 
           {/* WPM */}
@@ -1118,7 +1146,11 @@ export function CreateTestForm() {
       </Section>
       {/* ── Actions ─────────────────────────────────────────────────────────── */}
       <div className="flex items-center justify-between border-t px-8 py-5">
-        <Button type="button" variant="ghost" onClick={() => router.push(returnTo)}>
+        <Button
+          type="button"
+          variant="ghost"
+          onClick={() => router.push(returnTo)}
+        >
           Cancel
         </Button>
 
