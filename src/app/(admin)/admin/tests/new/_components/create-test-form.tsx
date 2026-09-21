@@ -2,7 +2,7 @@
 
 // ─── app/admin/tests/create/_components/create-test-form.tsx ─────────────────
 
-import { useForm } from "@tanstack/react-form";
+import { useForm, useStore } from "@tanstack/react-form";
 import { useRouter } from "next/navigation";
 import { useState, useRef } from "react";
 import { toast } from "sonner";
@@ -10,6 +10,11 @@ import {
   checkDictationAudio,
   DICTATION_AUDIO_ACCEPT,
 } from "~/lib/audio-upload";
+import { useUnsavedChangesGuard } from "~/hooks/use-unsaved-changes-guard";
+import {
+  testFormLeaveMessage,
+  UploadInProgressBanner,
+} from "~/components/common/admin/leave-warning";
 import { DictationCompressionPicker } from "~/components/common/admin/dictation-compression-picker";
 import {
   compressDictationAudio,
@@ -801,6 +806,32 @@ export function CreateTestForm() {
     },
   });
 
+  // ── leave warning ─────────────────────────────────────────────────────────
+  const speedsSnapshot = (list: SpeedDraft[]) =>
+    JSON.stringify(
+      list.map((s) => [
+        s.wpm,
+        s.audioKey,
+        s.dictationSeconds,
+        s.breakSeconds,
+        s.writtenDurationSeconds,
+        "markedForDeletion" in s ? s.markedForDeletion : false,
+      ]),
+    );
+  const initialSpeedsRef = useRef(speedsSnapshot(speeds));
+  const formDirty = useStore(form.store, (s) => s.isDirty);
+  const anyUploading =
+    speeds.some((s) => s.uploading) ||
+    matterUploading ||
+    outlineUploading ||
+    solutionAudioUploading;
+  const { confirmLeave } = useUnsavedChangesGuard(
+    testFormLeaveMessage(
+      anyUploading,
+      formDirty || speedsSnapshot(speeds) !== initialSpeedsRef.current,
+    ),
+  );
+
   return (
     <form
       onSubmit={(e) => {
@@ -809,6 +840,7 @@ export function CreateTestForm() {
       }}
       className="w-full"
     >
+      {anyUploading && <UploadInProgressBanner />}
       {/* ── 1. Details ──────────────────────────────────────────────────────── */}
       <Section
         step="1"
@@ -1149,7 +1181,7 @@ export function CreateTestForm() {
         <Button
           type="button"
           variant="ghost"
-          onClick={() => router.push(returnTo)}
+          onClick={() => confirmLeave() && router.push(returnTo)}
         >
           Cancel
         </Button>
