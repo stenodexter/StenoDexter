@@ -24,6 +24,8 @@ type Db = typeof dbInstance;
 
 // ── factory ───────────────────────────────────────────────────────────────────
 
+const STAGE_ORDER = { audio: 0, break: 1, writing: 2, submitted: 3 } as const;
+
 const RECHECK_LOCK_KEY = "recheck:lock";
 const RECHECK_PROGRESS_KEY = "recheck:progress";
 const RECHECK_TTL = 60 * 30;
@@ -111,11 +113,23 @@ export function createAttemptService(db: Db) {
         updatedAt: new Date(),
       };
 
-      if (input.audioProgressSeconds !== undefined)
+      // Audio position only moves forward, so a late/out-of-order request
+      // can't rewind where a reload resumes from.
+      if (
+        input.audioProgressSeconds !== undefined &&
+        attempt.stage === "audio" &&
+        input.audioProgressSeconds > (attempt.audioProgressSeconds ?? 0)
+      )
         patch.audioProgressSeconds = input.audioProgressSeconds;
       if (input.answerDraft !== undefined)
         patch.answerDraft = input.answerDraft;
-      if (input.stage !== undefined) {
+      // Stages only move forward. A repeated or retried transition must not
+      // reset stageStartedAt, or the server would hand out extra time on the
+      // next resume.
+      if (
+        input.stage !== undefined &&
+        STAGE_ORDER[input.stage] > STAGE_ORDER[attempt.stage]
+      ) {
         patch.stage = input.stage;
         patch.stageStartedAt = new Date();
       }

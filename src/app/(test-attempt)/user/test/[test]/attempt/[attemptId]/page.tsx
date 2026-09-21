@@ -2,13 +2,7 @@
 
 // ─── app/(user)/test/[test]/attempt/[attemptId]/page.tsx ─────────────────────
 
-import {
-  useEffect,
-  useRef,
-  useState,
-  useCallback,
-  useMemo,
-} from "react";
+import { useEffect, useRef, useState, useCallback, useMemo } from "react";
 import { useRouter, useParams } from "next/navigation";
 import { trpc } from "~/trpc/react";
 import { toast } from "sonner";
@@ -41,6 +35,8 @@ const SYNC_LOCAL_MS = 3_000;
 const SYNC_SERVER_MS = 15_000;
 const AUDIO_SYNC_MS = 5_000;
 const AUDIO_GRACE_SECONDS = 30;
+// Short pause before auto-resuming after a reload mid-dictation.
+const RESUME_DELAY_MS = 1_000;
 
 const FONT_MIN = 14;
 const FONT_MAX = 48;
@@ -48,6 +44,10 @@ const FONT_STEP = 2;
 const FONT_DEFAULT = 16;
 
 const DRAFT_KEY = (attemptId: string) => `attempt_draft_${attemptId}`;
+// Audio position saved every second on this device, so a reload resumes
+// within ~1s even though the server only hears about it every 5s.
+const AUDIO_POS_KEY = (attemptId: string) => `attempt_audio_pos_${attemptId}`;
+const AUDIO_LOCAL_SAVE_MS = 1_000;
 
 // ─── types ────────────────────────────────────────────────────────────────────
 
@@ -282,6 +282,7 @@ function AudioStage({
   durationSeconds,
   startAtSeconds,
   resumed,
+  positionKey,
   onEnded,
   onProgress,
   onSkip,
@@ -289,8 +290,10 @@ function AudioStage({
   src: string;
   durationSeconds: number;
   startAtSeconds: number;
-  /** Page was reloaded mid-dictation: wait for the student to resume. */
+  /** Page was reloaded mid-dictation: resume by itself after a short pause. */
   resumed: boolean;
+  /** localStorage key the playback position is saved under every second. */
+  positionKey: string;
   onEnded: () => void;
   onProgress: (s: number) => void;
   onSkip: () => void;
@@ -298,7 +301,8 @@ function AudioStage({
   const audioRef = useRef<HTMLAudioElement>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
-  const [needsTap, setNeedsTap] = useState(resumed);
+  const [needsTap, setNeedsTap] = useState(false);
+  const [resuming, setResuming] = useState(resumed);
   const [current, setCurrent] = useState(startAtSeconds);
   const [total, setTotal] = useState(durationSeconds);
   const onEndedRef = useRef(onEnded);
@@ -347,14 +351,30 @@ function AudioStage({
     el.addEventListener("timeupdate", onTime);
     el.addEventListener("loadedmetadata", onMeta);
     el.addEventListener("ended", onEnd);
+    // If the browser blocks autoplay (possible after a reload, e.g. Safari),
+    // `play` falls back to showing a tap button.
+    const resumeTimer = resumed
+      ? setTimeout(() => {
+          setResuming(false);
+          play();
+        }, RESUME_DELAY_MS)
+      : null;
     if (!resumed) play();
 
     const tick = setInterval(() => {
       if (!el.paused) onProgressRef.current(Math.floor(el.currentTime));
     }, AUDIO_SYNC_MS);
+    const localTick = setInterval(() => {
+      if (el.paused) return;
+      try {
+        localStorage.setItem(positionKey, String(el.currentTime));
+      } catch {}
+    }, AUDIO_LOCAL_SAVE_MS);
 
     return () => {
+      if (resumeTimer) clearTimeout(resumeTimer);
       clearInterval(tick);
+      clearInterval(localTick);
       el.pause();
       el.removeEventListener("playing", onPlaying);
       el.removeEventListener("pause", onPause);
@@ -373,10 +393,11 @@ function AudioStage({
     if (needsTap) return;
     const ms =
       (Math.max(0, durationSeconds - startAtSeconds) + AUDIO_GRACE_SECONDS) *
-      1000;
+        1000 +
+      (resumed ? RESUME_DELAY_MS : 0);
     const t = setTimeout(() => onEndedRef.current(), ms);
     return () => clearTimeout(t);
-  }, [needsTap, durationSeconds, startAtSeconds]);
+  }, [needsTap, durationSeconds, startAtSeconds, resumed]);
 
   return (
     <div className="flex h-full flex-col items-center justify-center gap-10">
@@ -385,13 +406,15 @@ function AudioStage({
           className={`h-2 w-2 rounded-full ${isPlaying && !isBuffering ? "animate-pulse bg-red-500" : "bg-muted-foreground"}`}
         />
         <span className="text-muted-foreground text-xs font-medium tracking-[0.15em] uppercase">
-          {needsTap
-            ? "Waiting to start"
-            : isBuffering
-              ? "Buffering…"
-              : isPlaying
-                ? "Playing"
-                : "Paused"}
+          {resuming
+            ? "Resuming…"
+            : needsTap
+              ? "Waiting to start"
+              : isBuffering
+                ? "Buffering…"
+                : isPlaying
+                  ? "Playing"
+                  : "Paused"}
         </span>
       </div>
 
@@ -409,7 +432,7 @@ function AudioStage({
         {needsTap ? (
           <Button size="lg" onClick={play} className="gap-2">
             <Play className="h-4 w-4" />
-            {resumed ? "Resume dictation" : "Tap to start dictation"}
+            {resumed ? "Tap to resume dictation" : "Tap to start dictation"}
           </Button>
         ) : (
           <p className="text-muted-foreground text-xs">
@@ -811,7 +834,11 @@ export default function AttemptPage() {
   const [answer, setAnswer] = useState("");
   const [isSyncing, setIsSyncing] = useState(false);
 
+  // Retried so a network blip can't leave the server in an older stage (the
+  // server ignores repeated/backward stage changes, so retries are safe).
   const syncMutation = trpc.attempt.sync.useMutation({
+    retry: 3,
+    retryDelay: (n) => 1000 * 2 ** n,
     onMutate: () => setIsSyncing(true),
     onSettled: () => setIsSyncing(false),
   });
@@ -830,14 +857,24 @@ export default function AttemptPage() {
   const deadlineRef = useRef(0);
   // True when the page (re)loaded straight into the audio stage.
   const resumedAudioRef = useRef(false);
+  const resumeAtRef = useRef(0);
 
   // Keep stageRef in sync so onNavigateAway can read it without stale closure
-  useEffect(() => { stageRef.current = stage; }, [stage]);
+  useEffect(() => {
+    stageRef.current = stage;
+  }, [stage]);
 
   // The cached dictation is only needed until the audio stage is over.
   useEffect(() => {
-    if (stage === "break" || stage === "transcription" || stage === "submitted") {
+    if (
+      stage === "break" ||
+      stage === "transcription" ||
+      stage === "submitted"
+    ) {
       void clearDictationAudioCache();
+      try {
+        localStorage.removeItem(AUDIO_POS_KEY(params.attemptId));
+      } catch {}
     }
   }, [stage]);
 
@@ -910,7 +947,7 @@ export default function AttemptPage() {
         })
         .catch(() => null);
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const { override: navigateSafe } = useLeaveGuard(
@@ -961,6 +998,22 @@ export default function AttemptPage() {
       setCountdown(COUNTDOWN_SECONDS);
     } else if (attempt.stage === "audio") {
       resumedAudioRef.current = true;
+      // Use whichever is further along: the server's 5s-granular position or
+      // this device's 1s-granular one.
+      const local = (() => {
+        try {
+          return Number(localStorage.getItem(AUDIO_POS_KEY(params.attemptId)));
+        } catch {
+          return 0;
+        }
+      })();
+      resumeAtRef.current = Math.min(
+        Math.max(
+          attempt.audioProgressSeconds ?? 0,
+          Number.isFinite(local) ? local : 0,
+        ),
+        Math.max(0, data.speed.dictationSeconds - 1),
+      );
       goToStage("audio");
     } else if (attempt.stage === "break") {
       goToStage("break");
@@ -1185,8 +1238,9 @@ export default function AttemptPage() {
           <AudioStage
             src={audio.src}
             durationSeconds={data.speed.dictationSeconds}
-            startAtSeconds={data.attempt.audioProgressSeconds ?? 0}
+            startAtSeconds={resumeAtRef.current}
             resumed={resumedAudioRef.current}
+            positionKey={AUDIO_POS_KEY(params.attemptId)}
             onEnded={handleStageEnd}
             onSkip={handleSkipAudio}
             onProgress={(s) =>
