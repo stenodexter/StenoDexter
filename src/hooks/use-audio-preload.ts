@@ -3,6 +3,53 @@
 import { useEffect, useState } from "react";
 
 const MAX_ATTEMPTS = 3;
+const CACHE_NAME = "dictation-audio";
+
+// The browser's internal Cache Storage (not a user-visible file) keeps the
+// downloaded dictation so a reload mid-dictation doesn't re-download it.
+// Only one dictation is kept, and it's cleared once the dictation stage ends.
+async function openAudioCache() {
+  try {
+    return typeof caches === "undefined" ? null : await caches.open(CACHE_NAME);
+  } catch {
+    return null;
+  }
+}
+
+async function readCached(url: string) {
+  const cache = await openAudioCache();
+  if (!cache) return null;
+  try {
+    // Drop leftovers from other tests so only the current dictation is kept.
+    for (const req of await cache.keys()) {
+      if (req.url !== url) await cache.delete(req);
+    }
+    const hit = await cache.match(url);
+    return hit ? await hit.blob() : null;
+  } catch {
+    return null;
+  }
+}
+
+async function writeCached(url: string, blob: Blob) {
+  const cache = await openAudioCache();
+  try {
+    await cache?.put(
+      url,
+      new Response(blob, { headers: { "Content-Type": blob.type } }),
+    );
+  } catch {
+    // Quota / private mode — reload will just download again.
+  }
+}
+
+export async function clearDictationAudioCache() {
+  try {
+    if (typeof caches !== "undefined") await caches.delete(CACHE_NAME);
+  } catch {
+    // no-op
+  }
+}
 
 type PreloadState =
   | { status: "idle" | "loading"; progress: number }
@@ -10,7 +57,8 @@ type PreloadState =
 
 /**
  * Downloads the whole audio file into memory before playback so network
- * stalls can never cut or chop the dictation mid-way.
+ * stalls can never cut or chop the dictation mid-way. Served from Cache
+ * Storage when the page is reloaded mid-dictation.
  *
  * Retries up to MAX_ATTEMPTS times. If the download still fails (network,
  * CORS on localhost, ...), falls back to streaming the original URL so the
@@ -55,9 +103,20 @@ export function useAudioPreload(url: string | null) {
 
     void (async () => {
       setState({ status: "loading", progress: 0 });
+
+      const cached = await readCached(url);
+      if (controller.signal.aborted) return;
+      if (cached) {
+        objectUrl = URL.createObjectURL(cached);
+        setState({ status: "ready", src: objectUrl, streamed: false });
+        return;
+      }
+
       for (let i = 1; i <= MAX_ATTEMPTS; i++) {
         try {
           const blob = await download();
+          if (controller.signal.aborted) return;
+          void writeCached(url, blob);
           objectUrl = URL.createObjectURL(blob);
           setState({ status: "ready", src: objectUrl, streamed: false });
           return;
