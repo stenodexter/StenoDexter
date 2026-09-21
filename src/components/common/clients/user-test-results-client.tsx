@@ -21,8 +21,8 @@ import {
   ChevronRight,
 } from "lucide-react";
 import { format } from "date-fns";
+import { toast } from "sonner";
 import { env } from "~/env";
-import { resultRouter } from "~/server/api/routers/results/results.router";
 
 // ─── types ────────────────────────────────────────────────────────────────────
 
@@ -76,9 +76,23 @@ function SolutionAudio({ url }: { url: string }) {
   const toggle = () => {
     const el = audioRef.current;
     if (!el) return;
-    el.paused ? void el.play() : el.pause();
+    if (el.paused) {
+      el.play().catch(() =>
+        toast.error("Couldn't play the audio. Please try again."),
+      );
+    } else {
+      el.pause();
+    }
+  };
+  // While dragging only move the thumb; seek once on release so the audio
+  // doesn't stutter through dozens of seeks.
+  const [dragging, setDragging] = useState(false);
+  const scrub = (val: number[]) => {
+    setDragging(true);
+    setCurrent(val[0] ?? 0);
   };
   const seek = (val: number[]) => {
+    setDragging(false);
     const el = audioRef.current;
     if (!el) return;
     el.currentTime = val[0] ?? 0;
@@ -117,7 +131,8 @@ function SolutionAudio({ url }: { url: string }) {
         max={duration || 1}
         step={0.5}
         value={[current]}
-        onValueChange={seek}
+        onValueChange={scrub}
+        onValueCommit={seek}
         className="w-full"
       />
       <div className="flex items-center gap-2">
@@ -169,7 +184,9 @@ function SolutionAudio({ url }: { url: string }) {
         onPause={() => setPlaying(false)}
         onEnded={() => setPlaying(false)}
         onLoadedMetadata={() => setDuration(audioRef.current?.duration ?? 0)}
-        onTimeUpdate={() => setCurrent(audioRef.current?.currentTime ?? 0)}
+        onTimeUpdate={() => {
+          if (!dragging) setCurrent(audioRef.current?.currentTime ?? 0);
+        }}
       />
     </div>
   );

@@ -6,6 +6,10 @@ import { useForm } from "@tanstack/react-form";
 import { useRouter } from "next/navigation";
 import { useState, useRef } from "react";
 import { toast } from "sonner";
+import {
+  checkDictationAudio,
+  DICTATION_AUDIO_ACCEPT,
+} from "~/lib/audio-upload";
 import { z } from "zod";
 import { trpc } from "~/trpc/react";
 import { useReturnTo } from "~/hooks/use-return-to";
@@ -310,10 +314,12 @@ function SpeedCard({
     });
 
   const handleAudio = async (file: File) => {
-    if (!file.type.startsWith("audio/")) {
-      toast.error("Please upload an audio file");
+    const check = checkDictationAudio(file);
+    if (check.error) {
+      toast.error(check.error);
       return;
     }
+    if (check.warning) toast.warning(check.warning);
     onUpdate(speed.id, { uploading: true, audioFileName: file.name });
     try {
       const [duration, { uploadUrl, key }] = await Promise.all([
@@ -437,7 +443,7 @@ function SpeedCard({
               <input
                 ref={audioRef}
                 type="file"
-                accept="audio/*"
+                accept={DICTATION_AUDIO_ACCEPT}
                 className="hidden"
                 onChange={(e) => {
                   const f = e.target.files?.[0];

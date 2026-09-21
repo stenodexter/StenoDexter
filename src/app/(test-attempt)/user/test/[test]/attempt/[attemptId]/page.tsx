@@ -15,6 +15,7 @@ import { toast } from "sonner";
 import { Button } from "~/components/ui/button";
 import { Textarea } from "~/components/ui/textarea";
 import { Badge } from "~/components/ui/badge";
+import { useAudioPreload } from "~/hooks/use-audio-preload";
 import { useCookie } from "~/hooks/use-cookie";
 import { useLeaveGuard } from "~/hooks/use-leave-guard";
 import { useReturnTo } from "~/hooks/use-return-to";
@@ -26,6 +27,7 @@ import {
   ZoomIn,
   ZoomOut,
   Lock,
+  Play,
 } from "lucide-react";
 import { format } from "date-fns";
 
@@ -35,6 +37,7 @@ const COUNTDOWN_SECONDS = 5;
 const SYNC_LOCAL_MS = 3_000;
 const SYNC_SERVER_MS = 15_000;
 const AUDIO_SYNC_MS = 5_000;
+const AUDIO_GRACE_SECONDS = 30;
 
 const FONT_MIN = 14;
 const FONT_MAX = 48;
@@ -184,11 +187,34 @@ function CountdownOverlay({
   count,
   testTitle,
   attemptType,
+  loadingProgress,
 }: {
   count: number;
   testTitle: string;
   attemptType: string;
+  /** Audio download progress; `null` once the audio is ready. */
+  loadingProgress: number | null;
 }) {
+  if (loadingProgress !== null) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-6 px-6 text-center select-none">
+        <p className="text-xl font-bold">{testTitle}</p>
+        <p className="text-muted-foreground animate-pulse text-sm">
+          Loading audio… {loadingProgress}%
+        </p>
+        <div className="bg-border h-1 w-64 overflow-hidden rounded-full">
+          <div
+            className="bg-primary h-full transition-all"
+            style={{ width: `${loadingProgress}%` }}
+          />
+        </div>
+        <p className="text-muted-foreground text-xs">
+          The countdown starts once the dictation is fully loaded
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div className="flex h-full flex-col items-center justify-center gap-8 px-6 text-center select-none">
       <div className="space-y-2">
@@ -222,91 +248,152 @@ function CountdownOverlay({
 }
 
 // ─── Audio stage ──────────────────────────────────────────────────────────────
+// Playback drives this stage: time left comes from the audio element and the
+// stage ends on `ended`, so buffering can never cut the dictation short.
 
 function AudioStage({
-  audioUrl,
+  src,
   durationSeconds,
-  secondsLeft,
+  startAtSeconds,
   onEnded,
   onProgress,
   onSkip,
 }: {
-  audioUrl: string;
+  src: string;
   durationSeconds: number;
-  secondsLeft: number;
+  startAtSeconds: number;
   onEnded: () => void;
   onProgress: (s: number) => void;
   onSkip: () => void;
 }) {
   const audioRef = useRef<HTMLAudioElement>(null);
   const [isPlaying, setIsPlaying] = useState(false);
-  const elapsed = durationSeconds - secondsLeft;
-  const pct = Math.min(100, (elapsed / durationSeconds) * 100);
+  const [isBuffering, setIsBuffering] = useState(false);
+  const [needsTap, setNeedsTap] = useState(false);
+  const [current, setCurrent] = useState(startAtSeconds);
+  const [total, setTotal] = useState(durationSeconds);
   const onEndedRef = useRef(onEnded);
   const onProgressRef = useRef(onProgress);
   onEndedRef.current = onEnded;
   onProgressRef.current = onProgress;
 
+  const secondsLeft = Math.max(0, Math.ceil(total - current));
+  const pct = total > 0 ? Math.min(100, (current / total) * 100) : 0;
+
+  const play = useCallback(() => {
+    const el = audioRef.current;
+    if (!el) return;
+    el.play().then(
+      () => setNeedsTap(false),
+      // Autoplay blocked (e.g. after a refresh) — ask for a tap instead of
+      // silently letting the time run out.
+      () => setNeedsTap(true),
+    );
+  }, []);
+
   useEffect(() => {
     const el = audioRef.current;
     if (!el) return;
-    el.currentTime = elapsed;
-    const onPlay = () => setIsPlaying(true);
+    el.currentTime = startAtSeconds;
+
+    const onPlaying = () => {
+      setIsPlaying(true);
+      setIsBuffering(false);
+    };
     const onPause = () => setIsPlaying(false);
+    const onWaiting = () => setIsBuffering(true);
+    const onTime = () => setCurrent(el.currentTime);
+    const onMeta = () => {
+      if (Number.isFinite(el.duration) && el.duration > 0) {
+        setTotal(el.duration);
+      }
+    };
     const onEnd = () => {
       setIsPlaying(false);
       onEndedRef.current();
     };
-    el.addEventListener("play", onPlay);
+    el.addEventListener("playing", onPlaying);
     el.addEventListener("pause", onPause);
+    el.addEventListener("waiting", onWaiting);
+    el.addEventListener("timeupdate", onTime);
+    el.addEventListener("loadedmetadata", onMeta);
     el.addEventListener("ended", onEnd);
-    void el.play().catch(() => null);
+    play();
 
     const tick = setInterval(() => {
-      if (el && !el.paused) onProgressRef.current(Math.floor(el.currentTime));
+      if (!el.paused) onProgressRef.current(Math.floor(el.currentTime));
     }, AUDIO_SYNC_MS);
 
     return () => {
       clearInterval(tick);
-      el.removeEventListener("play", onPlay);
+      el.pause();
+      el.removeEventListener("playing", onPlaying);
       el.removeEventListener("pause", onPause);
+      el.removeEventListener("waiting", onWaiting);
+      el.removeEventListener("timeupdate", onTime);
+      el.removeEventListener("loadedmetadata", onMeta);
       el.removeEventListener("ended", onEnd);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Safety net: if `ended` never fires (broken file, endless stall), move on
+  // once the remaining audio time plus a grace period has passed since
+  // playback actually started.
+  useEffect(() => {
+    if (needsTap) return;
+    const ms =
+      (Math.max(0, durationSeconds - startAtSeconds) + AUDIO_GRACE_SECONDS) *
+      1000;
+    const t = setTimeout(() => onEndedRef.current(), ms);
+    return () => clearTimeout(t);
+  }, [needsTap, durationSeconds, startAtSeconds]);
+
   return (
     <div className="flex h-full flex-col items-center justify-center gap-10">
       <div className="flex items-center gap-2">
         <span
-          className={`h-2 w-2 rounded-full ${isPlaying ? "animate-pulse bg-red-500" : "bg-muted-foreground"}`}
+          className={`h-2 w-2 rounded-full ${isPlaying && !isBuffering ? "animate-pulse bg-red-500" : "bg-muted-foreground"}`}
         />
         <span className="text-muted-foreground text-xs font-medium tracking-[0.15em] uppercase">
-          {isPlaying ? "Playing" : "Paused"}
+          {needsTap
+            ? "Waiting to start"
+            : isBuffering
+              ? "Buffering…"
+              : isPlaying
+                ? "Playing"
+                : "Paused"}
         </span>
       </div>
 
       <div className="w-full max-w-md px-8">
-        <AudioWaveform isPlaying={isPlaying} />
+        <AudioWaveform isPlaying={isPlaying && !isBuffering} />
       </div>
 
       <CircularProgress
         pct={pct}
         timeLeft={secondsLeft}
-        total={durationSeconds}
+        total={Math.ceil(total)}
       />
 
       <div className="flex flex-col items-center gap-3">
-        <p className="text-muted-foreground text-xs">
-          A break follows once audio ends
-        </p>
+        {needsTap ? (
+          <Button size="lg" onClick={play} className="gap-2">
+            <Play className="h-4 w-4" />
+            Tap to start dictation
+          </Button>
+        ) : (
+          <p className="text-muted-foreground text-xs">
+            A break follows once audio ends
+          </p>
+        )}
         <Button variant="outline" size="sm" onClick={onSkip} className="gap-2">
           <SkipForward className="h-3.5 w-3.5" />
           Skip audio
         </Button>
       </div>
 
-      <audio ref={audioRef} src={audioUrl} className="hidden" />
+      <audio ref={audioRef} src={src} preload="auto" className="hidden" />
     </div>
   );
 }
@@ -708,9 +795,29 @@ export default function AttemptPage() {
   const stageRef = useRef<Stage>("countdown");
   const localSyncTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   const serverSyncTimer = useRef<ReturnType<typeof setInterval> | null>(null);
+  // Wall-clock end of the break / transcription stage. Time left is derived
+  // from it, so throttled or delayed ticks never make the timer drift.
+  const deadlineRef = useRef(0);
 
   // Keep stageRef in sync so onNavigateAway can read it without stale closure
   useEffect(() => { stageRef.current = stage; }, [stage]);
+
+  // Updates stageRef synchronously so a second trigger in the same tick
+  // (e.g. `ended` + safety timeout, or Skip) can't transition twice.
+  const goToStage = useCallback((next: Stage) => {
+    stageRef.current = next;
+    setStage(next);
+  }, []);
+
+  const startTimer = useCallback((seconds: number) => {
+    deadlineRef.current = Date.now() + seconds * 1000;
+    setTimeLeft(seconds);
+  }, []);
+
+  const needsAudio =
+    data?.attempt.stage === "audio" &&
+    (stage === "countdown" || stage === "audio");
+  const audio = useAudioPreload(needsAudio ? data.speed.audioUrl : null);
 
   const saveLocal = useCallback(() => {
     try {
@@ -791,7 +898,7 @@ export default function AttemptPage() {
 
   useEffect(() => {
     if (!data) return;
-    const { attempt, secondsLeft, speed } = data;
+    const { attempt, secondsLeft } = data;
 
     const localDraft = (() => {
       try {
@@ -806,23 +913,21 @@ export default function AttemptPage() {
     setAnswer(initialAnswer);
 
     if (attempt.stage === "submitted") {
-      setStage("submitted");
+      goToStage("submitted");
       return;
     }
 
     if (attempt.stage === "audio" && !attempt.stageStartedAt) {
-      setStage("countdown");
+      goToStage("countdown");
       setCountdown(COUNTDOWN_SECONDS);
-      setTimeLeft(speed.dictationSeconds);
     } else if (attempt.stage === "audio") {
-      setStage("audio");
-      setTimeLeft(secondsLeft);
+      goToStage("audio");
     } else if (attempt.stage === "break") {
-      setStage("break");
-      setTimeLeft(secondsLeft);
+      goToStage("break");
+      startTimer(secondsLeft);
     } else if (attempt.stage === "writing") {
-      setStage("transcription");
-      setTimeLeft(secondsLeft);
+      goToStage("transcription");
+      startTimer(secondsLeft);
       startSyncIntervals();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -835,9 +940,9 @@ export default function AttemptPage() {
   }, [stage]);
 
   useEffect(() => {
-    if (stage !== "countdown") return;
+    if (stage !== "countdown" || audio.status !== "ready") return;
     if (countdown === 0) {
-      setStage("audio");
+      goToStage("audio");
       syncMutation.mutate({
         attemptId: params.attemptId,
         stage: "audio",
@@ -848,25 +953,26 @@ export default function AttemptPage() {
     const t = setTimeout(() => setCountdown((c) => c - 1), 1000);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stage, countdown]);
+  }, [stage, countdown, audio.status]);
 
   const handleStageEnd = useCallback(() => {
-    if (stage === "audio") {
+    const current = stageRef.current;
+    if (current === "audio") {
       const breakTotal = data?.speed.breakSeconds ?? 0;
-      setStage("break");
-      setTimeLeft(breakTotal);
+      goToStage("break");
+      startTimer(breakTotal);
       syncMutation.mutate({ attemptId: params.attemptId, stage: "break" });
-    } else if (stage === "break") {
+    } else if (current === "break") {
       const writingTotal = data?.speed.writtenDurationSeconds ?? 0;
-      setStage("transcription");
-      setTimeLeft(writingTotal);
+      goToStage("transcription");
+      startTimer(writingTotal);
       startSyncIntervals();
       syncMutation.mutate({
         attemptId: params.attemptId,
         stage: "writing",
         markWritingStarted: true,
       });
-    } else if (stage === "transcription") {
+    } else if (current === "transcription") {
       stopSyncIntervals();
       saveLocal();
       submitMutation.mutate({
@@ -875,18 +981,30 @@ export default function AttemptPage() {
       });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stage, data]);
+  }, [data]);
 
+  const handleStageEndRef = useRef(handleStageEnd);
+  handleStageEndRef.current = handleStageEnd;
+
+  // Break + transcription timers. The audio stage is timed by playback itself
+  // (see AudioStage), never by a wall clock.
   useEffect(() => {
-    if (!["audio", "break", "transcription"].includes(stage)) return;
-    if (timeLeft <= 0) {
-      handleStageEnd();
-      return;
-    }
-    const t = setInterval(() => setTimeLeft((s) => s - 1), 1000);
+    if (stage !== "break" && stage !== "transcription") return;
+    const tick = () => {
+      const left = Math.max(
+        0,
+        Math.ceil((deadlineRef.current - Date.now()) / 1000),
+      );
+      setTimeLeft(left);
+      if (left <= 0) {
+        clearInterval(t);
+        handleStageEndRef.current();
+      }
+    };
+    const t = setInterval(tick, 250);
+    tick();
     return () => clearInterval(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stage, timeLeft]);
+  }, [stage]);
 
   const handleSubmit = useCallback(() => {
     stopSyncIntervals();
@@ -899,9 +1017,10 @@ export default function AttemptPage() {
   }, []);
 
   const handleSkipAudio = useCallback(() => {
+    if (stageRef.current !== "audio") return;
     const breakTotal = data?.speed.breakSeconds ?? 0;
-    setStage("break");
-    setTimeLeft(breakTotal);
+    goToStage("break");
+    startTimer(breakTotal);
     syncMutation.mutate({
       attemptId: params.attemptId,
       stage: "break",
@@ -911,9 +1030,10 @@ export default function AttemptPage() {
   }, [data]);
 
   const handleSkipBreak = useCallback(() => {
+    if (stageRef.current !== "break") return;
     const writingTotal = data?.speed.writtenDurationSeconds ?? 0;
-    setStage("transcription");
-    setTimeLeft(writingTotal);
+    goToStage("transcription");
+    startTimer(writingTotal);
     startSyncIntervals();
     syncMutation.mutate({
       attemptId: params.attemptId,
@@ -989,14 +1109,30 @@ export default function AttemptPage() {
             count={countdown}
             testTitle={data.test.title}
             attemptType={data.attempt.type}
+            loadingProgress={
+              audio.status === "ready"
+                ? null
+                : audio.status === "loading"
+                  ? audio.progress
+                  : 0
+            }
           />
         )}
 
-        {stage === "audio" && (
+        {stage === "audio" && audio.status !== "ready" && (
+          <CountdownOverlay
+            count={0}
+            testTitle={data.test.title}
+            attemptType={data.attempt.type}
+            loadingProgress={audio.status === "loading" ? audio.progress : 0}
+          />
+        )}
+
+        {stage === "audio" && audio.status === "ready" && (
           <AudioStage
-            audioUrl={data.speed.audioUrl}
+            src={audio.src}
             durationSeconds={data.speed.dictationSeconds}
-            secondsLeft={timeLeft}
+            startAtSeconds={data.attempt.audioProgressSeconds ?? 0}
             onEnded={handleStageEnd}
             onSkip={handleSkipAudio}
             onProgress={(s) =>
