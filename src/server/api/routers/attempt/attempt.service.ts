@@ -247,7 +247,9 @@ export function createAttemptService(db: Db) {
               accuracy: Math.round(evaluation.accuracy),
               mistakes: evaluation.mistakes,
               attemptedAt: now,
-              totalWordsTyped: input.answerFinal.split(" ").length ?? 0,
+              totalWordsTyped: input.answerFinal.trim()
+                ? input.answerFinal.trim().split(/\s+/).length
+                : 0,
               transcriptionTime: durationSeconds * 1000,
             })
             .onConflictDoNothing(); // safety net — uniqueIndex handles it

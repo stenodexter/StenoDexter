@@ -27,6 +27,7 @@ const FONT_MAX = 48;
 const FONT_STEP = 1;
 const FONT_DEFAULT = 15;
 const DRAFT_KEY = (id: string) => `typing_draft_${id}`;
+const TIME_UP_RETRY_MS = 5_000;
 
 function pad(n: number) {
   return String(n).padStart(2, "0");
@@ -165,6 +166,12 @@ export default function TypingAttemptPage() {
   const serverTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   const countdownTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   const submittedRef = useRef(false);
+  // Wall-clock end of the test; time left is derived from it so throttled
+  // ticks (background tab) never make the timer drift.
+  const deadlineRef = useRef(0);
+  const secondsLeftRef = useRef(0);
+  // At 0:00 the answer is frozen and the page submits by itself.
+  const timeUpRef = useRef(false);
 
   const lineHeightPx = Math.round(fontSize * 1.8);
 
@@ -173,12 +180,19 @@ export default function TypingAttemptPage() {
     onSettled: () => setIsSyncing(false),
   });
 
+  // Submit is idempotent on the server, so retrying after a blip is safe.
   const submitMutation = trpc.typingTest.attempt.submit.useMutation({
+    retry: 3,
+    retryDelay: (n) => 1000 * 2 ** n,
     onSuccess: () => {
       submittedRef.current = true;
       setSubmitted(true);
     },
-    onError: () => toast.error("Submission failed — please try again."),
+    onError: () => {
+      // Time-up failures are shown inline and retried automatically.
+      if (timeUpRef.current) return;
+      toast.error("Submission failed — please try again.");
+    },
   });
 
   const saveLocal = useCallback(() => {
@@ -216,9 +230,19 @@ export default function TypingAttemptPage() {
     }
   }, []);
 
-  const startCountdown = useCallback(() => {
+  const startCountdown = useCallback((seconds: number) => {
     if (countdownTimer.current) return; // already running
-    countdownTimer.current = setInterval(() => setTimeLeft((s) => s - 1), 1000);
+    deadlineRef.current = Date.now() + seconds * 1000;
+    const tick = () => {
+      const left = Math.max(
+        0,
+        Math.ceil((deadlineRef.current - Date.now()) / 1000),
+      );
+      if (left <= 0) timeUpRef.current = true;
+      setTimeLeft(left);
+    };
+    tick();
+    countdownTimer.current = setInterval(tick, 250);
   }, []);
 
   // Called on very first keypress to kick off timer + server mark
@@ -226,7 +250,7 @@ export default function TypingAttemptPage() {
     if (startedRef.current) return;
     startedRef.current = true;
     setStarted(true);
-    startCountdown();
+    startCountdown(secondsLeftRef.current);
     startIntervals();
     // Tell server writing has begun so it stamps writingStartedAt
     syncMutation.mutate({
@@ -249,6 +273,10 @@ export default function TypingAttemptPage() {
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+      if (timeUpRef.current) {
+        e.preventDefault();
+        return;
+      }
       // Block clipboard / navigation shortcuts
       if (
         (e.ctrlKey || e.metaKey) &&
@@ -313,6 +341,7 @@ export default function TypingAttemptPage() {
   }, []);
 
   const handleChange = useCallback((val: string) => {
+    if (timeUpRef.current) return;
     const prev = answerRef.current;
     // Only allow appending or deleting from end (no mid-string edits)
     if (!val.startsWith(prev) && !prev.startsWith(val)) return;
@@ -363,12 +392,13 @@ export default function TypingAttemptPage() {
     }
 
     setTimeLeft(data.secondsLeft);
+    secondsLeftRef.current = data.secondsLeft;
 
     // If writingStartedAt already set (resumed mid-test), start immediately
     if (data.attempt.writingStartedAt) {
       startedRef.current = true;
       setStarted(true);
-      startCountdown();
+      startCountdown(data.secondsLeft);
       startIntervals();
     }
     // Otherwise wait for first keypress (handleFirstKey)
@@ -392,6 +422,21 @@ export default function TypingAttemptPage() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [timeLeft, started]);
+
+  // Time is up but the auto-submit failed (after its own retries): keep
+  // trying every few seconds until the server accepts it.
+  useEffect(() => {
+    if (!started || timeLeft > 0 || submittedRef.current) return;
+    if (submitMutation.status !== "error") return;
+    const t = setTimeout(() => {
+      submitMutation.mutate({
+        attemptId: params.attemptId,
+        answerFinal: answerRef.current,
+      });
+    }, TIME_UP_RETRY_MS);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [started, timeLeft, submitMutation.status]);
 
   useEffect(() => {
     return () => {
@@ -436,6 +481,7 @@ export default function TypingAttemptPage() {
   }
 
   const isLow = started && timeLeft < 60;
+  const timeUp = started && timeLeft <= 0;
   const pct = !started
     ? 0
     : Math.min(
@@ -546,11 +592,11 @@ export default function TypingAttemptPage() {
           <Button
             size="sm"
             onClick={doSubmit}
-            disabled={submitMutation.isPending || !answer.trim()}
+            disabled={submitMutation.isPending || !answer.trim() || timeUp}
             className="gap-1.5"
           >
             <Send className="h-3.5 w-3.5" />
-            {submitMutation.isPending ? "Submitting…" : "Submit"}
+            {submitMutation.isPending || timeUp ? "Submitting…" : "Submit"}
           </Button>
         </div>
       </div>
@@ -562,6 +608,20 @@ export default function TypingAttemptPage() {
           style={{ width: `${pct}%` }}
         />
       </div>
+
+      {timeUp && (
+        <div
+          className={`shrink-0 border-b px-6 py-2 text-center text-sm font-medium ${
+            submitMutation.isError
+              ? "bg-amber-500/10 text-amber-700 dark:text-amber-400"
+              : "bg-primary/10 text-primary"
+          }`}
+        >
+          {submitMutation.isError
+            ? "Time's up — couldn't reach the server, retrying automatically. Please keep this page open."
+            : "Time's up — submitting your test…"}
+        </div>
+      )}
 
       {/* ── split panes ── */}
       <div className="flex min-h-0 flex-1 flex-col">
@@ -620,6 +680,7 @@ export default function TypingAttemptPage() {
             }}
             placeholder="Begin typing here…"
             value={answer}
+            readOnly={timeUp}
             onChange={(e) => handleChange(e.target.value)}
             onKeyDown={handleKeyDown}
             onMouseDown={handleMouseDown}

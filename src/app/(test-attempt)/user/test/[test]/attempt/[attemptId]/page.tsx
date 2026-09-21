@@ -37,6 +37,7 @@ const AUDIO_SYNC_MS = 5_000;
 const AUDIO_GRACE_SECONDS = 30;
 // Short pause before auto-resuming after a reload mid-dictation.
 const RESUME_DELAY_MS = 1_000;
+const TIME_UP_RETRY_MS = 5_000;
 
 const FONT_MIN = 14;
 const FONT_MAX = 48;
@@ -501,6 +502,7 @@ function WritingStage({
   onChange,
   onSubmit,
   isSubmitting,
+  submitFailed,
   isSyncing,
   lockedCursor = false,
 }: {
@@ -510,6 +512,8 @@ function WritingStage({
   onChange: (val: string) => void;
   onSubmit: () => void;
   isSubmitting: boolean;
+  /** Last submit attempt failed (auto-retry in progress once time is up). */
+  submitFailed: boolean;
   isSyncing: boolean;
   lockedCursor?: boolean;
 }) {
@@ -544,8 +548,13 @@ function WritingStage({
     }
   }, []);
 
+  // At 0:00 the answer is frozen: no typing, no manual submit — the page
+  // submits by itself and keeps retrying until the server accepts it.
+  const timeUp = secondsLeft <= 0;
+
   const handleChange = useCallback(
     (val: string) => {
+      if (timeUp) return;
       if (!lockedCursor) {
         onChange(val);
         return;
@@ -554,7 +563,7 @@ function WritingStage({
         onChange(val);
       }
     },
-    [answer, lockedCursor, onChange],
+    [answer, lockedCursor, onChange, timeUp],
   );
 
   const handleKeyDown = useCallback(
@@ -688,11 +697,11 @@ function WritingStage({
           <Button
             size="sm"
             onClick={onSubmit}
-            disabled={isSubmitting || !answer.trim()}
+            disabled={isSubmitting || !answer.trim() || timeUp}
             className="gap-1.5"
           >
             <Send className="h-3.5 w-3.5" />
-            {isSubmitting ? "Submitting…" : "Submit"}
+            {isSubmitting || timeUp ? "Submitting…" : "Submit"}
           </Button>
         </div>
       </div>
@@ -704,6 +713,20 @@ function WritingStage({
           style={{ width: `${pct}%` }}
         />
       </div>
+
+      {timeUp && (
+        <div
+          className={`shrink-0 border-b px-6 py-2 text-center text-sm font-medium ${
+            submitFailed
+              ? "bg-amber-500/10 text-amber-700 dark:text-amber-400"
+              : "bg-primary/10 text-primary"
+          }`}
+        >
+          {submitFailed
+            ? "Time's up — couldn't reach the server, retrying automatically. Please keep this page open."
+            : "Time's up — submitting your transcription…"}
+        </div>
+      )}
 
       {/* Writing area */}
       <Textarea
@@ -718,6 +741,7 @@ function WritingStage({
         }}
         placeholder="Begin your transcription here…"
         value={answer}
+        readOnly={timeUp}
         onChange={(e) => handleChange(e.target.value)}
         onKeyDown={handleKeyDown}
         onMouseDown={handleMouseDown}
@@ -842,9 +866,20 @@ export default function AttemptPage() {
     onMutate: () => setIsSyncing(true),
     onSettled: () => setIsSyncing(false),
   });
+  // Submit is idempotent on the server, so retrying after a blip is safe.
   const submitMutation = trpc.attempt.submit.useMutation({
+    retry: 3,
+    retryDelay: (n) => 1000 * 2 ** n,
     onSuccess: () => setStage("submitted"),
-    onError: () => toast.error("Submission failed — please try again."),
+    onError: () => {
+      // Time-up failures are shown inline and retried automatically.
+      if (
+        stageRef.current === "transcription" &&
+        deadlineRef.current <= Date.now()
+      )
+        return;
+      toast.error("Submission failed — please try again.");
+    },
   });
 
   const answerRef = useRef("");
@@ -1107,6 +1142,21 @@ export default function AttemptPage() {
     return () => clearInterval(t);
   }, [stage]);
 
+  // Time is up but the auto-submit failed (after its own retries): keep
+  // trying every few seconds until the server accepts it.
+  useEffect(() => {
+    if (stage !== "transcription" || timeLeft > 0) return;
+    if (submitMutation.status !== "error") return;
+    const t = setTimeout(() => {
+      submitMutation.mutate({
+        attemptId: params.attemptId,
+        answerFinal: answerRef.current,
+      });
+    }, TIME_UP_RETRY_MS);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stage, timeLeft, submitMutation.status]);
+
   const handleSubmit = useCallback(() => {
     stopSyncIntervals();
     saveLocal();
@@ -1268,6 +1318,7 @@ export default function AttemptPage() {
             onChange={handleAnswerChange}
             onSubmit={handleSubmit}
             isSubmitting={submitMutation.isPending}
+            submitFailed={submitMutation.isError}
             isSyncing={isSyncing}
             lockedCursor={!!data.test.lockedCursor}
           />

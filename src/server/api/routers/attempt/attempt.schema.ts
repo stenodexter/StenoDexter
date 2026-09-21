@@ -22,7 +22,9 @@ export const syncAttemptSchema = z.object({
 
 export const submitAttemptSchema = z.object({
   attemptId: z.string().min(1, "Attempt ID is required"),
-  answerFinal: z.string().min(1, "Answer cannot be empty"),
+  // May be empty: when time runs out with nothing typed, the auto-submit must
+  // still go through (it scores 0) instead of leaving the attempt stuck.
+  answerFinal: z.string(),
 });
 
 export const getAttemptSchema = z.object({
