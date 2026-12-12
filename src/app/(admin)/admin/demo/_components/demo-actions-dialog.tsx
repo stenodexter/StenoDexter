@@ -37,6 +37,7 @@ import {
   Check,
   Loader2,
   Trash2,
+  RotateCcw,
 } from "lucide-react";
 import { format, addDays } from "date-fns";
 import { toast } from "sonner";
@@ -125,6 +126,88 @@ function ResetPasswordSection({
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction onClick={() => mutate({ id: userId })}>
               Reset
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
+  );
+}
+
+// ─── Reset Activity ───────────────────────────────────────────────────────────
+
+function ResetActivitySection({
+  userId,
+  userEmail,
+}: {
+  userId: string;
+  userEmail: string;
+}) {
+  const utils = trpc.useUtils();
+  const [confirm, setConfirm] = useState(false);
+
+  const { mutate, isPending } = trpc.dus.resetActivity.useMutation({
+    onSuccess: (data) => {
+      const total = data.dictationAttempts + data.typingAttempts;
+      toast.success(
+        total === 0
+          ? "Activity reset — there was nothing to clear"
+          : `Activity reset — removed ${data.dictationAttempts} dictation and ${data.typingAttempts} typing attempt${data.typingAttempts === 1 ? "" : "s"}`,
+      );
+      setConfirm(false);
+      // Admin views that show this user's attempts and stats.
+      void utils.invalidate();
+    },
+    onError: (err) => toast.error(err.message),
+  });
+
+  return (
+    <>
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-muted-foreground text-xs">
+          Clears all tests, typing tests, results and notifications so the
+          account starts fresh.
+        </p>
+        <Button
+          variant="outline"
+          size="sm"
+          className="shrink-0 gap-2"
+          onClick={() => setConfirm(true)}
+          disabled={isPending}
+        >
+          {isPending ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <RotateCcw className="h-3.5 w-3.5" />
+          )}
+          Reset activity
+        </Button>
+      </div>
+
+      <AlertDialog open={confirm} onOpenChange={setConfirm}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Reset all activity?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Every dictation and typing attempt, result and notification of{" "}
+              <span className="text-foreground font-mono">{userEmail}</span>{" "}
+              will be deleted, and every test becomes a first attempt again.
+              Login, password, expiry and device stay as they are. This cannot
+              be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={isPending}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              disabled={isPending}
+              onClick={(e) => {
+                // Keep the dialog open until the reset finishes.
+                e.preventDefault();
+                mutate({ id: userId });
+              }}
+            >
+              {isPending ? "Resetting…" : "Reset activity"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -317,6 +400,15 @@ export function DemoUserActionsDialog({
                 Password
               </p>
               <ResetPasswordSection userId={user.id} userEmail={user.email} />
+            </section>
+            <div className="border-t" />
+
+            {/* Activity */}
+            <section className="space-y-2">
+              <p className="text-muted-foreground text-xs font-semibold tracking-widest uppercase">
+                Activity
+              </p>
+              <ResetActivitySection userId={user.id} userEmail={user.email} />
             </section>
             <div className="border-t" />
             <span className="flex items-center justify-between">

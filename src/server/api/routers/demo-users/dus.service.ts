@@ -1,6 +1,17 @@
 import { and, asc, count, desc, eq, ilike, or, sql } from "drizzle-orm";
 import { db as globalDb } from "~/server/db";
-import { account, session, user } from "~/server/db/schema";
+import {
+  account,
+  leaderboard,
+  notifications,
+  results,
+  session,
+  testAttempts,
+  typingAttempts,
+  typingLeaderboard,
+  typingResults,
+  user,
+} from "~/server/db/schema";
 import type {
   CreateDemoUserInput,
   EditDemoUserInput,
@@ -10,6 +21,8 @@ import type { db as dbInstance } from "~/server/db";
 import { hashPassword } from "~/server/lib/hash";
 import { invalidateSubscriptionCache } from "../../trpc";
 import { notificationsService } from "../notifications/notification.service";
+import { resultCacheKeys } from "../attempt/attempt.service";
+import { redisService } from "~/server/services/redis.service";
 
 type Db = typeof dbInstance;
 
@@ -243,6 +256,71 @@ export function createDusService(db: Db) {
       });
 
       return { ok: true };
+    },
+
+    // ── reset activity ────────────────────────────────────────────────────────
+    // Wipes everything the demo user has done, so the account behaves like a
+    // fresh one: dictation + typing attempts, results, leaderboard rows (demo
+    // users shouldn't have any, cleared just in case), personal notifications
+    // and read-marks on broadcast notifications. Login, expiry, device and
+    // password are left alone.
+
+    async resetActivity(id: string) {
+      const existing = await db.query.user.findFirst({
+        where: and(eq(user.id, id), eq(user.isDemo, true)),
+      });
+      if (!existing) throw new Error("Demo user not found");
+
+      const removed = await db.transaction(async (tx) => {
+        // Leaderboard rows first: their resultId FK is "restrict".
+        await tx.delete(leaderboard).where(eq(leaderboard.userId, id));
+        await tx
+          .delete(typingLeaderboard)
+          .where(eq(typingLeaderboard.userId, id));
+        await tx.delete(results).where(eq(results.userId, id));
+        await tx.delete(typingResults).where(eq(typingResults.userId, id));
+
+        const dictation = await tx
+          .delete(testAttempts)
+          .where(eq(testAttempts.userId, id))
+          .returning({ id: testAttempts.id });
+        const typing = await tx
+          .delete(typingAttempts)
+          .where(eq(typingAttempts.userId, id))
+          .returning({ id: typingAttempts.id });
+
+        const personal = await tx
+          .delete(notifications)
+          .where(eq(notifications.to, id))
+          .returning({ id: notifications.id });
+        await tx
+          .update(notifications)
+          .set({ seenBy: sql`array_remove(${notifications.seenBy}, ${id})` })
+          .where(sql`${id} = ANY(${notifications.seenBy})`);
+
+        return {
+          dictationIds: dictation.map((a) => a.id),
+          typingIds: typing.map((a) => a.id),
+          notifications: personal.length,
+        };
+      });
+
+      // Cached result pages for the deleted attempts.
+      await redisService
+        .delMany([
+          ...resultCacheKeys(removed.dictationIds),
+          ...removed.typingIds.flatMap((a) => [
+            `result:typing-test:${a}`,
+            `result:typing-test:admin:${a}`,
+          ]),
+        ])
+        .catch((err) => console.error("Demo reset: cache clear failed", err));
+
+      return {
+        dictationAttempts: removed.dictationIds.length,
+        typingAttempts: removed.typingIds.length,
+        notifications: removed.notifications,
+      };
     },
 
     // ── reset password ────────────────────────────────────────────────────────

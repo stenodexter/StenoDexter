@@ -125,6 +125,15 @@ export class RedisService {
     return this.client.del(key);
   }
 
+  /** Deletes many keys, in chunks so one request never gets too large. */
+  async delMany(keys: string[]) {
+    let deleted = 0;
+    for (let i = 0; i < keys.length; i += 500) {
+      deleted += await this.client.del(...keys.slice(i, i + 500));
+    }
+    return deleted;
+  }
+
   async incr(key: string, by = 1) {
     return this.client.incrby(key, by);
   }

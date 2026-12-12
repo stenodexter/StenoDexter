@@ -37,6 +37,10 @@ export const dusRouter = createTRPCRouter({
     .input(getDemoUserSchema)
     .mutation(({ input }) => dusService.delete(input.id)),
 
+  resetActivity: adminProcedure
+    .input(getDemoUserSchema)
+    .mutation(({ input }) => dusService.resetActivity(input.id)),
+
   resetPassword: adminProcedure
     .input(getDemoUserSchema)
     .mutation(({ input }) => dusService.resetPassword(input.id)),
