@@ -125,10 +125,7 @@ function TestCard({ test }: { test: Test }) {
           <>
             <Button asChild variant="outline" size="xs">
               <Link
-                href={withReturnTo(
-                  `/admin/test/${test.id}/attempts`,
-                  returnTo,
-                )}
+                href={withReturnTo(`/admin/test/${test.id}/attempts`, returnTo)}
               >
                 <Users className="h-3.5 w-3.5" />
                 Attempts
@@ -154,19 +151,12 @@ function TestCard({ test }: { test: Test }) {
             )}
           </>
         )}
-        {isDraft && (
-          <Button asChild variant="outline" size="xs">
-            <Link
-                href={withReturnTo(
-                  `/admin/test/${test.id}/edit`,
-                  returnTo,
-                )}
-              >
-              <Pencil className="h-3.5 w-3.5" />
-              Edit
-            </Link>
-          </Button>
-        )}
+        <Button asChild variant="outline" size="xs">
+          <Link href={withReturnTo(`/admin/test/${test.id}/edit`, returnTo)}>
+            <Pencil className="h-3.5 w-3.5" />
+            Edit
+          </Link>
+        </Button>
       </div>
     </div>
   );
@@ -239,10 +229,7 @@ function TestRow({ test }: { test: Test }) {
           <>
             <Button asChild variant="ghost" size="sm">
               <Link
-                href={withReturnTo(
-                  `/admin/test/${test.id}/attempts`,
-                  returnTo,
-                )}
+                href={withReturnTo(`/admin/test/${test.id}/attempts`, returnTo)}
               >
                 <Users className="h-3.5 w-3.5" />
                 Attempts
@@ -261,19 +248,12 @@ function TestRow({ test }: { test: Test }) {
             </Button>
           </>
         )}
-        {isDraft && (
-          <Button asChild variant="ghost" size="sm">
-            <Link
-                href={withReturnTo(
-                  `/admin/test/${test.id}/edit`,
-                  returnTo,
-                )}
-              >
-              <Pencil className="h-3.5 w-3.5" />
-              Edit
-            </Link>
-          </Button>
-        )}
+        <Button asChild variant="ghost" size="sm">
+          <Link href={withReturnTo(`/admin/test/${test.id}/edit`, returnTo)}>
+            <Pencil className="h-3.5 w-3.5" />
+            Edit
+          </Link>
+        </Button>
         {!isDraft && !hasSolutionAudio && (
           <SolutionAudioDialog
             testId={test.id}

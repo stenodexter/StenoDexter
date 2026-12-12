@@ -22,6 +22,7 @@ import {
   type CompressionLevel,
 } from "~/lib/audio-compress";
 import { z } from "zod";
+import type { UpdateTestInput } from "~/server/api/routers/tests/test.schema";
 import { trpc } from "~/trpc/react";
 import { useReturnTo } from "~/hooks/use-return-to";
 import { cn } from "~/lib/utils";
@@ -53,7 +54,6 @@ import {
   ChevronDown,
   ChevronUp,
   Music2,
-  Lock,
   ArrowLeft,
 } from "lucide-react";
 import { Switch } from "~/components/ui/switch";
@@ -92,6 +92,8 @@ type SpeedDraft = {
   uploading: boolean;
   expanded: boolean;
   markedForDeletion: boolean;
+  /** Attempts students have made on this speed; > 0 means it can't be deleted. */
+  attemptCount: number;
 };
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
@@ -114,36 +116,20 @@ function Section({
   title,
   description,
   children,
-  locked,
 }: {
   step: string;
   title: string;
   description: string;
   children: React.ReactNode;
-  locked?: boolean;
 }) {
   return (
-    <div className={cn("border-b px-8 py-8", locked && "opacity-60")}>
+    <div className="border-b px-8 py-8">
       <div className="mb-6 flex items-center gap-3">
-        <span
-          className={cn(
-            "flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-sm font-bold",
-            locked
-              ? "bg-muted text-muted-foreground"
-              : "bg-primary/10 text-primary",
-          )}
-        >
-          {locked ? <Lock className="h-3.5 w-3.5" /> : step}
+        <span className="bg-primary/10 text-primary flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-sm font-bold">
+          {step}
         </span>
         <div className="flex-1">
-          <div className="flex items-center gap-2">
-            <h2 className="text-lg font-semibold">{title}</h2>
-            {locked && (
-              <Badge variant="secondary" className="text-[10px]">
-                Locked — test is active
-              </Badge>
-            )}
-          </div>
+          <h2 className="text-lg font-semibold">{title}</h2>
           <p className="text-muted-foreground text-sm">{description}</p>
         </div>
       </div>
@@ -331,7 +317,7 @@ function SpeedCard({
   onRemove,
   canRemove,
   presign,
-  locked,
+  isLive,
 }: {
   speed: SpeedDraft;
   index: number;
@@ -339,7 +325,8 @@ function SpeedCard({
   onRemove: (id: string) => void;
   canRemove: boolean;
   presign: ReturnType<typeof trpc.store.generatePresignedUrl.useMutation>;
-  locked: boolean;
+  /** The test is published, so students may be using this speed. */
+  isLive: boolean;
 }) {
   const audioRef = useRef<HTMLInputElement>(null);
 
@@ -422,7 +409,6 @@ function SpeedCard({
       className={cn(
         "overflow-hidden rounded-xl border-2 transition-colors",
         isComplete ? "border-emerald-500/30" : "border-border",
-        locked && isExisting && "opacity-70",
       )}
     >
       {/* Header */}
@@ -468,7 +454,7 @@ function SpeedCard({
         </div>
 
         <div className="flex items-center gap-1">
-          {canRemove && !(locked && isExisting) && (
+          {canRemove && speed.attemptCount === 0 && (
             <button
               type="button"
               onClick={(e) => {
@@ -491,12 +477,15 @@ function SpeedCard({
       {/* Body */}
       {speed.expanded && (
         <div className="bg-muted/10 space-y-5 border-t px-5 py-5">
-          {locked && isExisting && (
+          {isLive && isExisting && (
             <div className="flex items-center gap-2 rounded-lg border border-amber-400/30 bg-amber-500/8 px-3 py-2.5">
-              <Lock className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+              <AlertCircle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
               <p className="text-xs text-amber-700 dark:text-amber-400">
-                This speed variant is locked. Existing speeds cannot be edited
-                on an active test.
+                {speed.attemptCount > 0 &&
+                  `${speed.attemptCount} attempt${speed.attemptCount === 1 ? "" : "s"} so far, so this speed can't be deleted. `}
+                Students may be mid-attempt on this speed. New audio or timing
+                applies to them as soon as you save, and a new writing time also
+                rescores past attempts.
               </p>
             </div>
           )}
@@ -508,14 +497,9 @@ function SpeedCard({
               Audio Recording
             </FieldLabel>
             <div
-              onClick={() =>
-                !speed.uploading &&
-                !(locked && isExisting) &&
-                audioRef.current?.click()
-              }
+              onClick={() => !speed.uploading && audioRef.current?.click()}
               onDragOver={(e) => e.preventDefault()}
               onDrop={(e) => {
-                if (locked && isExisting) return;
                 e.preventDefault();
                 const f = e.dataTransfer.files[0];
                 if (f) void pickAudio(f);
@@ -525,8 +509,7 @@ function SpeedCard({
                 speed.audioKey
                   ? "border-emerald-400/50 bg-emerald-500/5"
                   : "border-border hover:bg-muted/20 hover:border-blue-400/50",
-                (speed.uploading || (locked && isExisting)) &&
-                  "pointer-events-none opacity-50",
+                speed.uploading && "pointer-events-none opacity-50",
               )}
             >
               <input
@@ -563,7 +546,7 @@ function SpeedCard({
                       {speed.audioFileName || "Audio file uploaded"}
                     </p>
                     <p className="text-muted-foreground text-xs">
-                      {locked && isExisting ? "Locked" : "Click to replace"}
+                      Click to replace
                     </p>
                   </>
                 ) : (
@@ -579,7 +562,7 @@ function SpeedCard({
                   </>
                 )}
               </div>
-              {speed.audioKey && !(locked && isExisting) && (
+              {speed.audioKey && (
                 <button
                   type="button"
                   onClick={(e) => {
@@ -618,21 +601,18 @@ function SpeedCard({
                 placeholder="e.g. 95"
                 onChange={(e) => u("wpm", Number(e.target.value))}
                 className="w-24"
-                disabled={locked && isExisting}
               />
               <div className="flex flex-wrap gap-1.5">
                 {WPM_PRESETS.map((w) => (
                   <button
                     key={w}
                     type="button"
-                    disabled={locked && isExisting}
                     onClick={() => u("wpm", w)}
                     className={cn(
                       "rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors",
                       speed.wpm === w
                         ? "bg-primary text-primary-foreground"
                         : "bg-muted text-muted-foreground hover:text-foreground",
-                      locked && isExisting && "cursor-not-allowed opacity-50",
                     )}
                   >
                     {w}
@@ -664,7 +644,6 @@ function SpeedCard({
                       : ""
                   }
                   readOnly={!!speed.audioKey}
-                  disabled={locked && isExisting}
                   onChange={(e) =>
                     u(
                       "dictationSeconds",
@@ -690,7 +669,6 @@ function SpeedCard({
                       ? +(speed.breakSeconds / 60).toFixed(2)
                       : ""
                   }
-                  disabled={locked && isExisting}
                   onChange={(e) =>
                     u("breakSeconds", Math.round(Number(e.target.value) * 60))
                   }
@@ -710,7 +688,6 @@ function SpeedCard({
                       ? +(speed.writtenDurationSeconds / 60).toFixed(2)
                       : ""
                   }
-                  disabled={locked && isExisting}
                   onChange={(e) =>
                     u(
                       "writtenDurationSeconds",
@@ -767,6 +744,7 @@ function EditTestFormInner({ testId }: { testId: string }) {
       uploading: false,
       expanded: false,
       markedForDeletion: false,
+      attemptCount: s.attemptCount,
     })),
   );
 
@@ -787,23 +765,36 @@ function EditTestFormInner({ testId }: { testId: string }) {
   const [solutionAudioUploading, setSolutionAudioUploading] = useState(false);
   const solutionAudioRef = useRef<HTMLInputElement>(null);
 
+  // Saved values of each existing speed, to send only what changed.
+  const originalSpeedsRef = useRef(
+    new Map((testData.speeds ?? []).map((s) => [s.id, s])),
+  );
+
   // ── mutations ─────────────────────────────────────────────────────────────
   const updateTest = trpc.test.update.useMutation({
-    onSuccess: () => {
+    onSuccess: (data) => {
       void utils.test.get.invalidate({ id: testId });
       void utils.test.list.invalidate();
+      void utils.test.getTests.invalidate();
+      const rescored =
+        data.rescoredAttempts > 0
+          ? ` ${data.rescoredAttempts} attempt${data.rescoredAttempts === 1 ? "" : "s"} rescored.`
+          : "";
       toast.success(
-        submitModeRef.current === "launch"
+        (submitModeRef.current === "launch"
           ? "Test is now live!"
-          : "Saved as draft.",
+          : isActive
+            ? "Changes saved."
+            : "Saved as draft.") + rescored,
       );
+      if (data.rescoreFailed > 0) {
+        toast.warning(
+          `${data.rescoreFailed} attempt${data.rescoreFailed === 1 ? "" : "s"} couldn't be rescored. Use "Recheck all" to retry.`,
+        );
+      }
       router.push(returnTo);
     },
-    onError: (e) => toast.error(e.message),
   });
-
-  const addSpeed = trpc.test.addSpeed.useMutation();
-  const deleteSpeed = trpc.test.deleteSpeed.useMutation();
 
   // ── form ──────────────────────────────────────────────────────────────────
   const form = useForm({
@@ -817,124 +808,97 @@ function EditTestFormInner({ testId }: { testId: string }) {
       lockedCursor: testData.lockedCursor ?? false,
     },
     onSubmit: async ({ value }) => {
+      const mode = submitModeRef.current;
+      // A live test is always checked fully, like a launch; only a draft can
+      // be saved half-finished.
+      const strict = isActive || mode === "launch";
       const activeSpeeds = speeds.filter((s) => !s.markedForDeletion);
 
-      // ── Save as draft: bypass heavy validation ────────────────────────────
-      if (submitModeRef.current === "save") {
-        try {
-          const toDelete = speeds.filter((s) => s.markedForDeletion && s.dbId);
-          await Promise.all(
-            toDelete.map((s) =>
-              deleteSpeed.mutateAsync({ id: s.dbId!, testId }),
-            ),
-          );
+      const isComplete = (s: SpeedDraft) =>
+        s.wpm > 0 &&
+        !!s.audioKey &&
+        s.dictationSeconds > 0 &&
+        s.writtenDurationSeconds > 0;
 
-          const toAdd = activeSpeeds.filter(
-            (s) => !s.dbId && s.audioKey && s.wpm > 0,
-          );
-          await Promise.all(
-            toAdd.map((s) =>
-              addSpeed.mutateAsync({
-                testId,
-                wpm: s.wpm,
-                audioKey: s.audioKey,
-                dictationSeconds: s.dictationSeconds,
-                breakSeconds: s.breakSeconds,
-                writtenDurationSeconds: s.writtenDurationSeconds,
-              }),
-            ),
-          );
-
-          await updateTest.mutateAsync(
-            isActive
-              ? {
-                  id: testId,
-                  correctAnswer: value.correctAnswer || undefined,
-                  solutionAudioKey: value.solutionAudioKey || undefined,
-                }
-              : {
-                  id: testId,
-                  title: value.title || undefined,
-                  type: value.type,
-                  matterPdfKey: value.matterPdfKey || undefined,
-                  outlinePdfKey: value.outlinePdfKey || undefined,
-                  correctAnswer: value.correctAnswer || undefined,
-                  lockedCursor: value.lockedCursor,
-                  solutionAudioKey: value.solutionAudioKey || undefined,
-                },
-          );
-        } catch (e: any) {
-          toast.error(e?.message ?? "Something went wrong");
-        }
-        return;
-      }
-
-      // ── Launch: full validation ───────────────────────────────────────────
       if (activeSpeeds.length === 0) {
         toast.error("At least one speed variant is required");
         return;
       }
-
-      const hasIncomplete = activeSpeeds.some(
-        (s) =>
-          !s.dbId &&
-          (s.wpm === 0 ||
-            !s.audioKey ||
-            s.dictationSeconds === 0 ||
-            s.writtenDurationSeconds === 0),
+      if (activeSpeeds.some((s) => s.uploading)) {
+        toast.error("Wait for the audio upload to finish");
+        return;
+      }
+      // Existing speeds must stay valid in every mode; new ones only when
+      // publishing (a draft just skips unfinished new speeds).
+      const incomplete = activeSpeeds.filter(
+        (s) => !isComplete(s) && (strict || !!s.dbId),
       );
-      if (hasIncomplete) {
-        toast.error("Please complete all new speed configurations");
-        return;
-      }
-
-      const parsed = formSchema.safeParse(value);
-      if (!parsed.success) {
-        toast.error(parsed.error.errors[0]?.message ?? "Please check the form");
-        return;
-      }
-
-      try {
-        const toDelete = speeds.filter((s) => s.markedForDeletion && s.dbId);
-        await Promise.all(
-          toDelete.map((s) => deleteSpeed.mutateAsync({ id: s.dbId!, testId })),
+      if (incomplete.length > 0) {
+        toast.error(
+          "Please complete every speed (WPM, audio, listening and writing time)",
         );
+        return;
+      }
 
-        const toAdd = activeSpeeds.filter((s) => !s.dbId);
-        await Promise.all(
-          toAdd.map((s) =>
-            addSpeed.mutateAsync({
-              testId,
-              wpm: s.wpm,
-              audioKey: s.audioKey,
-              dictationSeconds: s.dictationSeconds,
-              breakSeconds: s.breakSeconds,
-              writtenDurationSeconds: s.writtenDurationSeconds,
-            }),
+      if (strict) {
+        const parsed = formSchema.safeParse(value);
+        if (!parsed.success) {
+          toast.error(
+            parsed.error.errors[0]?.message ?? "Please check the form",
+          );
+          return;
+        }
+      }
+
+      // ── speeds: one atomic update ─────────────────────────────────────────
+      const deleteSpeeds = speeds
+        .filter((s) => s.markedForDeletion && s.dbId)
+        .map((s) => s.dbId!);
+
+      const upsertSpeeds: NonNullable<UpdateTestInput["upsertSpeeds"]> = [];
+
+      activeSpeeds.forEach((s, index) => {
+        const fields = {
+          wpm: s.wpm,
+          audioKey: s.audioKey,
+          dictationSeconds: Math.round(s.dictationSeconds),
+          breakSeconds: Math.round(s.breakSeconds),
+          writtenDurationSeconds: Math.round(s.writtenDurationSeconds),
+        };
+        if (!s.dbId) {
+          if (isComplete(s)) upsertSpeeds.push({ ...fields, sortOrder: index });
+          return;
+        }
+        const orig = originalSpeedsRef.current.get(s.dbId);
+        const changed = Object.fromEntries(
+          Object.entries(fields).filter(
+            ([k, v]) => orig?.[k as keyof typeof fields] !== v,
           ),
         );
+        if (Object.keys(changed).length > 0)
+          upsertSpeeds.push({ id: s.dbId, ...changed });
+      });
 
-        await updateTest.mutateAsync(
-          isActive
-            ? {
-                id: testId,
-                correctAnswer: parsed.data.correctAnswer,
-                solutionAudioKey: parsed.data.solutionAudioKey || undefined,
-              }
-            : {
-                id: testId,
-                title: parsed.data.title,
-                type: parsed.data.type,
-                matterPdfKey: parsed.data.matterPdfKey,
-                outlinePdfKey: parsed.data.outlinePdfKey || undefined,
-                correctAnswer: parsed.data.correctAnswer,
-                lockedCursor: parsed.data.lockedCursor,
-                solutionAudioKey: parsed.data.solutionAudioKey || undefined,
-                status: "active",
-              },
-        );
-      } catch (e: any) {
-        toast.error(e?.message ?? "Something went wrong");
+      try {
+        await updateTest.mutateAsync({
+          id: testId,
+          // Draft saves keep the stored value instead of blanking it.
+          title: value.title.trim() || undefined,
+          type: value.type,
+          matterPdfKey: value.matterPdfKey || undefined,
+          correctAnswer: value.correctAnswer || undefined,
+          // Optional files: null removes them.
+          outlinePdfKey: value.outlinePdfKey || null,
+          solutionAudioKey: value.solutionAudioKey || null,
+          lockedCursor: value.lockedCursor,
+          upsertSpeeds,
+          deleteSpeeds,
+          ...(mode === "launch" && !isActive
+            ? { status: "active" as const }
+            : {}),
+        });
+      } catch (e: unknown) {
+        toast.error(e instanceof Error ? e.message : "Something went wrong");
       }
     },
   });
@@ -1017,8 +981,7 @@ function EditTestFormInner({ testId }: { testId: string }) {
     ),
   );
 
-  const isBusy =
-    updateTest.isPending || addSpeed.isPending || deleteSpeed.isPending;
+  const isBusy = updateTest.isPending;
 
   return (
     <form
@@ -1038,9 +1001,11 @@ function EditTestFormInner({ testId }: { testId: string }) {
               This test is live
             </p>
             <p className="text-muted-foreground mt-0.5 text-xs">
-              Only the <strong>correct answer</strong> and{" "}
-              <strong>solution audio</strong> can be changed. Speed variants and
-              test details are locked. You may add new speed variants.
+              Students see every change as soon as you save. Changing the{" "}
+              <strong>correct answer</strong> or a speed&apos;s{" "}
+              <strong>writing time</strong> rescores all submitted attempts and
+              updates the leaderboard. Speeds that students have already
+              attempted can be edited but not deleted.
             </p>
           </div>
         </div>
@@ -1051,7 +1016,6 @@ function EditTestFormInner({ testId }: { testId: string }) {
         step="1"
         title="Test Details"
         description="Test name and category."
-        locked={isActive}
       >
         <div className="grid grid-cols-[1fr_200px] gap-4">
           <form.Field
@@ -1071,7 +1035,6 @@ function EditTestFormInner({ testId }: { testId: string }) {
                   value={field.state.value}
                   onChange={(e) => field.handleChange(e.target.value)}
                   onBlur={field.handleBlur}
-                  disabled={isActive}
                 />
                 <Err msg={(field.state.meta.errors as string[])[0]} />
               </div>
@@ -1087,7 +1050,6 @@ function EditTestFormInner({ testId }: { testId: string }) {
                   onValueChange={(v) =>
                     field.handleChange(v as typeof field.state.value)
                   }
-                  disabled={isActive}
                 >
                   <SelectTrigger>
                     <SelectValue />
@@ -1109,7 +1071,6 @@ function EditTestFormInner({ testId }: { testId: string }) {
                 id="lockedCursor"
                 checked={field.state.value}
                 onCheckedChange={field.handleChange}
-                disabled={isActive}
                 className="cursor-pointer"
               />
               <label htmlFor="lockedCursor" className="cursor-pointer text-sm">
@@ -1124,11 +1085,7 @@ function EditTestFormInner({ testId }: { testId: string }) {
       <Section
         step="2"
         title="Speed Levels"
-        description={
-          isActive
-            ? "Existing speeds are locked. You may add new speed variants."
-            : "Edit speed levels. Students pick one before starting."
-        }
+        description={"Edit speed levels. Students pick one before starting."}
       >
         <div className="space-y-3">
           {activeSpeeds.map((s, i) => (
@@ -1140,7 +1097,7 @@ function EditTestFormInner({ testId }: { testId: string }) {
               onRemove={removeSpeed}
               canRemove={activeSpeeds.length > 1}
               presign={presign}
-              locked={isActive}
+              isLive={isActive}
             />
           ))}
         </div>
@@ -1161,6 +1118,7 @@ function EditTestFormInner({ testId }: { testId: string }) {
                 uploading: false,
                 expanded: true,
                 markedForDeletion: false,
+                attemptCount: 0,
               },
             ])
           }
@@ -1176,7 +1134,6 @@ function EditTestFormInner({ testId }: { testId: string }) {
         step="3"
         title="Test Materials"
         description="PDFs and the correct answer transcription."
-        locked={isActive}
       >
         <div className="mb-5 grid grid-cols-2 gap-4">
           <form.Field name="matterPdfKey">
@@ -1193,7 +1150,6 @@ function EditTestFormInner({ testId }: { testId: string }) {
                   fileName={matterFileName}
                   uploading={matterUploading}
                   error={field.state.meta.errors.at(0)}
-                  disabled={isActive}
                   onFile={(f) =>
                     uploadPdf(
                       f,
@@ -1226,7 +1182,6 @@ function EditTestFormInner({ testId }: { testId: string }) {
                   value={field.state.value ?? ""}
                   fileName={outlineFileName}
                   uploading={outlineUploading}
-                  disabled={isActive}
                   onFile={(f) =>
                     uploadPdf(
                       f,
@@ -1260,17 +1215,7 @@ function EditTestFormInner({ testId }: { testId: string }) {
           {(field) => (
             <div>
               <div className="mb-1.5 flex items-center justify-between">
-                <FieldLabel>
-                  Correct Answer
-                  {isActive && (
-                    <Badge
-                      variant="outline"
-                      className="ml-1 border-emerald-400/50 text-[10px] text-emerald-600 dark:text-emerald-400"
-                    >
-                      Editable
-                    </Badge>
-                  )}
-                </FieldLabel>
+                <FieldLabel>Correct Answer</FieldLabel>
                 <span className="text-muted-foreground text-xs tabular-nums">
                   {field.state.value.length} chars
                 </span>
@@ -1325,14 +1270,6 @@ function EditTestFormInner({ testId }: { testId: string }) {
                 <FieldLabel optional>
                   <Music2 className="h-3.5 w-3.5 text-violet-500" />
                   Explanation Audio
-                  {isActive && (
-                    <Badge
-                      variant="outline"
-                      className="ml-1 border-emerald-400/50 text-[10px] text-emerald-600 dark:text-emerald-400"
-                    >
-                      Editable
-                    </Badge>
-                  )}
                 </FieldLabel>
                 <Hint>
                   Audio walkthrough of the correct answer — played to students

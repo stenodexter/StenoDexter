@@ -30,6 +30,19 @@ const RECHECK_LOCK_KEY = "recheck:lock";
 const RECHECK_PROGRESS_KEY = "recheck:progress";
 const RECHECK_TTL = 60 * 30;
 
+// Result pages are cached per attempt (see results.service). Anything that
+// changes a result — a recheck, a test edit, a reset — must clear these.
+export function resultCacheKeys(attemptIds: string[]) {
+  return attemptIds.flatMap((id) => [
+    `result:test:${id}`,
+    `result:test:admin:${id}`,
+  ]);
+}
+
+export async function clearResultCaches(attemptIds: string[]) {
+  await redisService.delMany(resultCacheKeys(attemptIds));
+}
+
 export function createAttemptService(db: Db) {
   return {
     // ── create ──────────────────────────────────────────────────────────────
@@ -319,9 +332,7 @@ export function createAttemptService(db: Db) {
     },
 
     async recheck(attemptId: string) {
-      console.log("RECHECKING :: ", attemptId);
-
-      return db.transaction(async (tx) => {
+      const out = await db.transaction(async (tx) => {
         const attempt = await tx.query.testAttempts.findFirst({
           where: and(eq(testAttempts.id, attemptId)),
           with: { speed: true, test: true },
@@ -395,6 +406,9 @@ export function createAttemptService(db: Db) {
 
         return { attemptId, evaluation };
       });
+
+      await clearResultCaches([attemptId]);
+      return out;
     },
 
     async recheckAll() {

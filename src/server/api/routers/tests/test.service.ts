@@ -35,6 +35,7 @@ import type {
 } from "./test.schema";
 import R2Service from "~/server/services/r2.service";
 import { notificationsService } from "../notifications/notification.service";
+import { attemptService, clearResultCaches } from "../attempt/attempt.service";
 
 const PAGE_SIZE = 12;
 
@@ -95,32 +96,57 @@ export function createTestService(db: Db) {
       return result;
     },
 
+    // Admins can edit every part of a test, live or draft. On a live test:
+    //   - a speed that students have attempted can't be deleted (attempts
+    //     and leaderboard rows point at it), but it can be edited;
+    //   - if the correct answer or a speed's writing time changes, every
+    //     submitted attempt is rescored so results and leaderboards match;
+    //   - cached result pages are cleared, since they carry the title, PDFs
+    //     and solution audio too.
     async update(input: UpdateTestInput) {
       const { id, upsertSpeeds = [], deleteSpeeds = [], ...testFields } = input;
 
       const existing = await db.query.tests.findFirst({
         where: eq(tests.id, id),
+        with: { speeds: true },
       });
       if (!existing) throw new Error("Test not found");
 
-      if (existing.status === "active") {
-        const blockedChanges = Object.keys(testFields).filter(
-          (k) => !["solutionAudioKey", "correctAnswer"].includes(k),
-        );
-        if (blockedChanges.length > 0) {
+      const existingSpeeds = new Map(existing.speeds.map((s) => [s.id, s]));
+
+      if (deleteSpeeds.length > 0) {
+        if (deleteSpeeds.some((sid) => !existingSpeeds.has(sid)))
+          throw new Error("Speed variant not found on this test");
+
+        const attempted = await db
+          .selectDistinct({ speedId: testAttempts.speedId })
+          .from(testAttempts)
+          .where(inArray(testAttempts.speedId, deleteSpeeds));
+        if (attempted.length > 0) {
+          const wpms = attempted
+            .map((a) => existingSpeeds.get(a.speedId)?.wpm)
+            .join(", ");
           throw new Error(
-            "Active tests: only solutionAudioKey and correctAnswer can be modified",
+            `Can't delete the ${wpms} WPM speed — students have already attempted it. Edit it instead.`,
           );
-        }
-        if (upsertSpeeds.some((s) => "id" in s)) {
-          throw new Error(
-            "Cannot edit existing speed variants on an active test",
-          );
-        }
-        if (deleteSpeeds.length > 0) {
-          throw new Error("Cannot delete speed variants from an active test");
         }
       }
+
+      const newSpeedCount = upsertSpeeds.filter((s) => !("id" in s)).length;
+      if (existing.speeds.length - deleteSpeeds.length + newSpeedCount < 1)
+        throw new Error("A test must have at least one speed variant");
+
+      // Rescore when anything the score depends on changes.
+      const answerChanged =
+        testFields.correctAnswer !== undefined &&
+        testFields.correctAnswer !== existing.correctAnswer;
+      const writingTimeChanged = upsertSpeeds.some(
+        (s) =>
+          "id" in s &&
+          s.writtenDurationSeconds !== undefined &&
+          s.writtenDurationSeconds !==
+            existingSpeeds.get(s.id)?.writtenDurationSeconds,
+      );
 
       await db.transaction(async (tx) => {
         if (Object.keys(testFields).length > 0) {
@@ -171,25 +197,58 @@ export function createTestService(db: Db) {
                 dictationSeconds: s.dictationSeconds,
                 breakSeconds: s.breakSeconds,
                 writtenDurationSeconds: s.writtenDurationSeconds,
-                sortOrder: s.sortOrder ?? i,
+                sortOrder: s.sortOrder ?? existing.speeds.length + i,
               })),
             );
           }
 
-          await Promise.all(
-            toUpdate.map(({ id: speedId, ...fields }) =>
-              tx
-                .update(testSpeeds)
-                .set(fields)
-                .where(
-                  and(eq(testSpeeds.id, speedId), eq(testSpeeds.testId, id)),
-                ),
-            ),
-          );
+          for (const { id: speedId, ...fields } of toUpdate) {
+            if (!existingSpeeds.has(speedId))
+              throw new Error("Speed variant not found on this test");
+            if (Object.keys(fields).length === 0) continue;
+            await tx
+              .update(testSpeeds)
+              .set(fields)
+              .where(
+                and(eq(testSpeeds.id, speedId), eq(testSpeeds.testId, id)),
+              );
+          }
         }
       });
 
-      return db.query.tests.findFirst({ where: eq(tests.id, id) });
+      const submitted = await db
+        .select({ id: testAttempts.id })
+        .from(testAttempts)
+        .where(
+          and(eq(testAttempts.testId, id), eq(testAttempts.isSubmitted, true)),
+        );
+      const submittedIds = submitted.map((a) => a.id);
+
+      let rescored = 0;
+      if ((answerChanged || writingTimeChanged) && submittedIds.length > 0) {
+        // A few at a time: each recheck is its own transaction.
+        for (let i = 0; i < submittedIds.length; i += 5) {
+          const batch = submittedIds.slice(i, i + 5);
+          const outcomes = await Promise.allSettled(
+            batch.map((aid) => attemptService.recheck(aid)),
+          );
+          rescored += outcomes.filter((o) => o.status === "fulfilled").length;
+        }
+      }
+      // recheck clears its own cache; this covers title/PDF/audio edits.
+      await clearResultCaches(submittedIds).catch((err) =>
+        console.error("Test update: cache clear failed", err),
+      );
+
+      const test = await db.query.tests.findFirst({ where: eq(tests.id, id) });
+      return {
+        ...test!,
+        rescoredAttempts: rescored,
+        rescoreFailed:
+          answerChanged || writingTimeChanged
+            ? submittedIds.length - rescored
+            : 0,
+      };
     },
 
     // ── delete ────────────────────────────────────────────────────────────────
@@ -423,7 +482,7 @@ export function createTestService(db: Db) {
           with: {
             speeds: { orderBy: asc(testSpeeds.sortOrder) },
             attempts: {
-              columns: { id: true },
+              columns: { id: true, speedId: true },
             },
           },
         }),
@@ -454,6 +513,7 @@ export function createTestService(db: Db) {
         ...resolveTest(test),
         speeds: test.speeds.map((s) => ({
           ...resolveSpeed(s),
+          attemptCount: test.attempts.filter((a) => a.speedId === s.id).length,
           ...(userId && {
             hasAssessed: assessedSpeedSet.has(`${test.id}:${s.id}`),
           }),
@@ -616,8 +676,6 @@ export function createTestService(db: Db) {
 
       if (!test) throw new Error("Test not found");
       if (!speed) throw new Error("Speed not found");
-      if (test.status === "active")
-        throw new Error("Cannot edit speed variants on an active test");
 
       const [updated] = await db
         .update(testSpeeds)
@@ -642,10 +700,17 @@ export function createTestService(db: Db) {
       ]);
 
       if (!test) throw new Error("Test not found");
-      if (test.status === "active")
-        throw new Error("Cannot delete speed variants from an active test");
       if ((countRow?.total ?? 0) <= 1)
         throw new Error("A test must have at least one speed variant");
+
+      const attempted = await db.query.testAttempts.findFirst({
+        where: eq(testAttempts.speedId, id),
+        columns: { id: true },
+      });
+      if (attempted)
+        throw new Error(
+          "Students have already attempted this speed, so it can't be deleted. Edit it instead.",
+        );
 
       await db
         .delete(testSpeeds)

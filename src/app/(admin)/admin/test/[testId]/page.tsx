@@ -238,27 +238,32 @@ export default function TestPage({
         {!isDraft && (
           <>
             <Button asChild variant="outline" size="sm">
-              <Link href={withReturnTo(`/admin/test/${testId}/attempts`, returnTo)}>
+              <Link
+                href={withReturnTo(`/admin/test/${testId}/attempts`, returnTo)}
+              >
                 <Users className="h-3.5 w-3.5" />
                 All Attempts
               </Link>
             </Button>
             <Button asChild variant="outline" size="sm">
-              <Link href={withReturnTo(`/admin/test/${testId}/leaderboard`, returnTo)}>
+              <Link
+                href={withReturnTo(
+                  `/admin/test/${testId}/leaderboard`,
+                  returnTo,
+                )}
+              >
                 <Trophy className="h-3.5 w-3.5" />
                 Leaderboard
               </Link>
             </Button>
           </>
         )}
-        {isDraft && (
-          <Button asChild variant="outline" size="sm">
-            <Link href={withReturnTo(`/admin/test/${testId}/edit`, returnTo)}>
-              <Pencil className="h-3.5 w-3.5" />
-              Edit
-            </Link>
-          </Button>
-        )}
+        <Button asChild variant="outline" size="sm">
+          <Link href={withReturnTo(`/admin/test/${testId}/edit`, returnTo)}>
+            <Pencil className="h-3.5 w-3.5" />
+            Edit
+          </Link>
+        </Button>
         {!isDraft && !hasSolutionAudio && (
           <SolutionAudioDialog
             testId={testId}

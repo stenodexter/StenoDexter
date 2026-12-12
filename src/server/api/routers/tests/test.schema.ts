@@ -51,9 +51,12 @@ export const updateTestSchema = z.object({
   correctAnswer: z.string().optional(),
   solutionAudioKey: z.string().nullable().optional(),
   status: TestStatusEnum.optional(),
-  lockedCursor: z.boolean().optional().default(false),
+  // No default here: an update that leaves this out must not unlock the cursor.
+  lockedCursor: z.boolean().optional(),
   upsertSpeeds: z
-    .array(z.union([createSpeedSchema, updateSpeedSchema]))
+    // Update first: a full speed with an id would also pass createSpeedSchema,
+    // which strips the id and would turn an edit into an insert.
+    .array(z.union([updateSpeedSchema, createSpeedSchema]))
     .optional(),
   deleteSpeeds: z.array(z.string()).optional(),
 });
