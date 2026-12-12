@@ -20,7 +20,11 @@ export default class R2Service {
 
     this.client = new S3Client({
       region: "auto",
-      endpoint: `https://${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
+      // R2_ENDPOINT points at any S3-compatible store (e.g. local MinIO).
+      endpoint:
+        env.R2_ENDPOINT ??
+        `https://${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
+      forcePathStyle: !!env.R2_ENDPOINT,
       credentials: {
         accessKeyId: env.R2_ACCESS_KEY_ID,
         secretAccessKey: env.R2_SECRET_ACCESS_KEY,

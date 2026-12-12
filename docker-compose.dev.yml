@@ -1,0 +1,55 @@
+# Local stand-ins for the hosted services, for `pnpm dev` on a laptop:
+#   Neon          -> postgres          (localhost:5432)
+#   Upstash Redis -> redis + srh       (Upstash-compatible REST on localhost:8079)
+#   Cloudflare R2 -> seaweedfs (s3)    (S3 API localhost:9000)
+#
+#   docker compose -f docker-compose.dev.yml up -d
+#   docker compose -f docker-compose.dev.yml down -v   # stop and wipe all data
+
+name: stenodexter-dev
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: stenodexter
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d stenodexter"]
+      interval: 2s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+
+  # Speaks the Upstash REST protocol, so @upstash/redis works unchanged.
+  redis-http:
+    image: hiett/serverless-redis-http:latest
+    environment:
+      SRH_MODE: env
+      SRH_TOKEN: local-dev-token
+      SRH_CONNECTION_STRING: redis://redis:6379
+    ports:
+      - "8079:80"
+    depends_on:
+      - redis
+
+  # S3-compatible storage. Without an S3 identity config it accepts any
+  # credentials and serves objects publicly, like the R2 public URL.
+  # (MinIO's images are no longer freely pullable.)
+  s3:
+    image: chrislusf/seaweedfs:latest
+    command: server -s3 -s3.port=9000 -dir=/data -ip.bind=0.0.0.0
+    ports:
+      - "9000:9000"
+    volumes:
+      - s3-data:/data
+
+volumes:
+  pg-data:
+  s3-data:
