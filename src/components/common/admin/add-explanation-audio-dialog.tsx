@@ -23,6 +23,8 @@ interface SolutionAudioDialogProps {
   onSuccess?: () => void;
   existingAudioUrl?: string | null;
   buttonSize?: "xs" | "lg" | "default" | "sm";
+  /** Extra classes for the trigger button (e.g. to make it full width). */
+  className?: string;
 }
 
 type UploadState = "idle" | "uploading" | "saving" | "error";
@@ -32,6 +34,7 @@ export function SolutionAudioDialog({
   onSuccess,
   existingAudioUrl,
   buttonSize = "sm",
+  className,
 }: SolutionAudioDialogProps) {
   const [open, setOpen] = useState(false);
   const [file, setFile] = useState<File | null>(null);
@@ -139,7 +142,10 @@ export function SolutionAudioDialog({
         <Button
           variant="outline"
           size={buttonSize}
-          className="ml-auto border-amber-500/40 text-amber-600 hover:bg-amber-500/10 hover:text-amber-500"
+          className={cn(
+            "ml-auto border-amber-500/40 text-amber-600 hover:bg-amber-500/10 hover:text-amber-500",
+            className,
+          )}
         >
           <FileAudio className="h-3.5 w-3.5" />
           {existingAudioUrl
