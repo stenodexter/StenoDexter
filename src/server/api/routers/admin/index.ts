@@ -2,6 +2,7 @@ import z from "zod";
 import { adminProcedure, createTRPCRouter } from "../../trpc";
 import { adminAuthRouter } from "./auth/auth.router";
 import { inviteRouter } from "./invite/invite.router";
+import { adminSessionsRouter } from "./sessions/sessions.router";
 import { db } from "~/server/db";
 import { and, eq, ilike, ne } from "drizzle-orm";
 import { admin } from "~/server/db/schema";
@@ -20,6 +21,7 @@ const editAdminInput = z.object({
 export const adminRouter = createTRPCRouter({
   auth: adminAuthRouter,
   invite: inviteRouter,
+  sessions: adminSessionsRouter,
 
   checkUsernameAvailability: adminProcedure
     .input(

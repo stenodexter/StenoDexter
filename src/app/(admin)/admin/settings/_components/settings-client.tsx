@@ -20,8 +20,23 @@ import {
   Shield,
   Sparkles,
   Database,
+  LogOut,
 } from "lucide-react";
 import { cn } from "~/lib/utils";
+import { useRouter } from "next/navigation";
+import { toast } from "sonner";
+import { Checkbox } from "~/components/ui/checkbox";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "~/components/ui/alert-dialog";
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
 
@@ -669,29 +684,213 @@ function RecheckCard() {
         <div className="flex items-center justify-between pt-1">
           <p className="text-muted-foreground max-w-[220px] text-[11px] leading-relaxed">
             Re-scores every submitted attempt and updates results + leaderboard.
+            Heavy on the server, so run it only when scoring logic changes.
           </p>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => {
-              setRan(false);
-              recheck.mutate();
-            }}
-            disabled={recheck.isPending}
-          >
-            {recheck.isPending ? (
-              <>
-                <Loader2 className="mr-1.5 h-3 w-3 animate-spin" />
-                Running…
-              </>
-            ) : (
-              <>
-                <RefreshCw className="mr-1.5 h-3 w-3" />
-                Recheck all
-              </>
-            )}
-          </Button>
+          <AlertDialog>
+            <AlertDialogTrigger asChild>
+              <Button size="sm" variant="outline" disabled={recheck.isPending}>
+                {recheck.isPending ? (
+                  <>
+                    <Loader2 className="mr-1.5 h-3 w-3 animate-spin" />
+                    Running…
+                  </>
+                ) : (
+                  <>
+                    <RefreshCw className="mr-1.5 h-3 w-3" />
+                    Recheck all
+                  </>
+                )}
+              </Button>
+            </AlertDialogTrigger>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle className="flex items-center gap-2">
+                  <AlertCircle className="h-4 w-4 text-amber-500" />
+                  This is a heavy operation
+                </AlertDialogTitle>
+                <AlertDialogDescription asChild>
+                  <div className="space-y-2">
+                    <p>
+                      Every submitted attempt in the app is re-scored one by
+                      one, and results and leaderboards are rewritten. This
+                      takes a lot of server and database time, and the app can
+                      be slower for students while it runs.
+                    </p>
+                    <p>
+                      Only run it when the scoring logic has actually changed.
+                      To fix a single test, edit that test instead; it re-scores
+                      only that test&apos;s attempts. Avoid peak hours, and
+                      don&apos;t start it again while it&apos;s running.
+                    </p>
+                  </div>
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>Cancel</AlertDialogCancel>
+                <AlertDialogAction
+                  onClick={() => {
+                    setRan(false);
+                    recheck.mutate();
+                  }}
+                >
+                  I understand, recheck all
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
         </div>
+      </div>
+    </Card>
+  );
+}
+
+// ─── reset logins card ────────────────────────────────────────────────────────
+
+type ResetKey = "userSessions" | "adminSessions" | "devices";
+
+const RESET_OPTIONS: {
+  key: ResetKey;
+  label: string;
+  hint: string;
+}[] = [
+  {
+    key: "userSessions",
+    label: "Sign out all students",
+    hint: "Every student is logged out. If devices are kept, each student can only sign back in on their registered device.",
+  },
+  {
+    key: "devices",
+    label: "Reset all student devices",
+    hint: "Forgets every registered device, so each student's next sign-in can come from any device (which then becomes their device).",
+  },
+  {
+    key: "adminSessions",
+    label: "Sign out all admins",
+    hint: "Every admin is logged out, including you.",
+  },
+];
+
+function ResetLoginsCard() {
+  const router = useRouter();
+  const utils = trpc.useUtils();
+  const [open, setOpen] = useState(false);
+  const [picked, setPicked] = useState<Record<ResetKey, boolean>>({
+    userSessions: true,
+    devices: false,
+    adminSessions: false,
+  });
+
+  const stats = trpc.admin.sessions.stats.useQuery(undefined, {
+    enabled: open,
+  });
+
+  const reset = trpc.admin.sessions.resetLogins.useMutation({
+    onSuccess: (r, input) => {
+      setOpen(false);
+      const parts = [
+        input.userSessions && `${r.userSessions} student sessions`,
+        input.devices && `${r.devices} devices`,
+        input.adminSessions && `${r.adminSessions} admin sessions`,
+      ].filter(Boolean);
+      toast.success(`Cleared ${parts.join(", ")}`);
+      if (input.adminSessions) {
+        router.push("/admin/login");
+        return;
+      }
+      void utils.admin.sessions.stats.invalidate();
+    },
+    onError: (err) => toast.error(err.message),
+  });
+
+  const nothingPicked = !Object.values(picked).some(Boolean);
+
+  return (
+    <Card>
+      <CardHeader
+        icon={LogOut}
+        title="Logins & Devices"
+        description="Sign everyone out and/or reset the one-device lock for all students."
+        badge="Super admin"
+      />
+
+      <div className="flex items-center justify-between gap-4">
+        <p className="text-muted-foreground max-w-[260px] text-[11px] leading-relaxed">
+          Choose what to clear in the next step. This can't be undone.
+        </p>
+
+        <AlertDialog
+          open={open}
+          onOpenChange={(o) => !reset.isPending && setOpen(o)}
+        >
+          <AlertDialogTrigger asChild>
+            <Button size="sm" variant="outline" className="text-destructive">
+              <LogOut className="mr-1.5 h-3 w-3" />
+              Reset logins…
+            </Button>
+          </AlertDialogTrigger>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Reset logins</AlertDialogTitle>
+              <AlertDialogDescription>
+                Pick what to clear across the whole app.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+
+            <div className="space-y-2">
+              {RESET_OPTIONS.map((o) => {
+                const n = stats.data?.[o.key];
+                return (
+                  <label
+                    key={o.key}
+                    className={cn(
+                      "border-border flex cursor-pointer items-start gap-3 rounded-xl border p-3 transition-colors",
+                      picked[o.key] && "border-destructive/40 bg-destructive/5",
+                    )}
+                  >
+                    <Checkbox
+                      className="mt-0.5"
+                      checked={picked[o.key]}
+                      disabled={reset.isPending}
+                      onCheckedChange={(v) =>
+                        setPicked((p) => ({ ...p, [o.key]: v === true }))
+                      }
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-medium">{o.label}</span>
+                        <span className="text-muted-foreground font-mono text-[11px] tabular-nums">
+                          {n === undefined ? "…" : n}
+                        </span>
+                      </div>
+                      <p className="text-muted-foreground mt-0.5 text-xs leading-relaxed">
+                        {o.hint}
+                      </p>
+                    </div>
+                  </label>
+                );
+              })}
+            </div>
+
+            <AlertDialogFooter>
+              <AlertDialogCancel disabled={reset.isPending}>
+                Cancel
+              </AlertDialogCancel>
+              <AlertDialogAction
+                className="bg-destructive hover:bg-destructive/90 text-white"
+                disabled={nothingPicked || reset.isPending}
+                onClick={(e) => {
+                  e.preventDefault();
+                  reset.mutate(picked);
+                }}
+              >
+                {reset.isPending && (
+                  <Loader2 className="mr-1.5 h-3 w-3 animate-spin" />
+                )}
+                Reset
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
       </div>
     </Card>
   );
@@ -700,6 +899,8 @@ function RecheckCard() {
 // ─── page ─────────────────────────────────────────────────────────────────────
 
 export default function AdminSettingsPage() {
+  const { data: me } = trpc.admin.auth.me.useQuery();
+
   return (
     <div>
       <div className="mx-auto w-full max-w-3xl px-4 py-10">
@@ -717,6 +918,7 @@ export default function AdminSettingsPage() {
           <ProfileCard />
           <PasswordCard />
           <RecheckCard />
+          {me?.isSuper && <ResetLoginsCard />}
         </div>
       </div>
     </div>
